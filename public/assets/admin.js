@@ -1320,6 +1320,8 @@ async function loadSettings() {
     setVal('set-support', settings.supportContact || '');
     setVal('set-site-url', settings.siteUrl || '');
     setVal('set-ext-url', settings.extensionDownloadUrl || '');
+    setPlaceholder('set-ext-url', settings.defaultExtensionDownloadUrl || 'https://gemini.vpss.eu.cc/app');
+    renderLocalExtensionStatus(settings.localExtensionFile || null);
     setChecked('set-maintenance', settings.maintenanceMode);
     setVal('set-maintenance-msg', settings.maintenanceMessage || '');
     setVal('set-trust-proxy', settings.trustProxy || 'loopback, linklocal, uniquelocal');
@@ -1500,6 +1502,87 @@ $('btn-clear-gpt-key')?.addEventListener('click', async () => {
     });
     toast('已清空 GPT 上游卡密', 'ok');
     loadSettings();
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+});
+
+function renderLocalExtensionStatus(file) {
+  const statusEl = $('ext-file-status');
+  const dlBtn = $('btn-download-local-ext');
+  const delBtn = $('btn-delete-ext-file');
+  if (file && file.filename) {
+    const kb = Math.max(1, Math.round(Number(file.size || 0) / 1024));
+    const sizeText = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${kb} KB`;
+    if (statusEl) {
+      statusEl.textContent = `已托管：${file.filename}（${sizeText}，上传于 ${fmtTime(file.uploadedAt)}）· 前台点击「下载插件」将直接同源下载`;
+    }
+    if (dlBtn) {
+      dlBtn.setAttribute('download', file.filename);
+      dlBtn.classList.remove('hidden');
+    }
+    delBtn?.classList.remove('hidden');
+  } else {
+    if (statusEl) {
+      statusEl.textContent = '未上传本地托管包（当前点击「下载插件」将打开上方上游工作台页面下载）';
+    }
+    dlBtn?.classList.add('hidden');
+    delBtn?.classList.add('hidden');
+  }
+}
+
+$('btn-upload-ext-file')?.addEventListener('click', () => {
+  $('ext-file-input')?.click();
+});
+
+$('ext-file-input')?.addEventListener('change', async (e) => {
+  const input = e.target;
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      toast('请上传 .zip 格式的浏览器插件压缩包', 'bad');
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      toast('插件压缩包不能超过 25MB', 'bad');
+      return;
+    }
+    const btn = $('btn-upload-ext-file');
+    if (btn) btn.disabled = true;
+    const res = await fetch('/api/admin/settings/extension-file', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/zip',
+        'X-Extension-Filename': encodeURIComponent(file.name)
+      },
+      body: file
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      showAuthScreen();
+      throw new Error('登录状态已失效，请重新登录');
+    }
+    if (!res.ok) {
+      throw new Error(data.message || data.detail || data.error || `上传失败 (${res.status})`);
+    }
+    toast(`插件包 ${data.file?.filename || file.name} 上传成功`, 'ok');
+    renderLocalExtensionStatus(data.file || null);
+  } catch (err) {
+    toast(err.message, 'bad');
+  } finally {
+    if ($('btn-upload-ext-file')) $('btn-upload-ext-file').disabled = false;
+    input.value = '';
+  }
+});
+
+$('btn-delete-ext-file')?.addEventListener('click', async () => {
+  if (!confirm('确认移除本站托管的插件压缩包？移除后将自动回退到上方外部下载地址。')) return;
+  try {
+    await api('/api/admin/settings/extension-file', { method: 'DELETE' });
+    toast('已移除本站托管插件包', 'ok');
+    renderLocalExtensionStatus(null);
   } catch (err) {
     toast(err.message, 'bad');
   }

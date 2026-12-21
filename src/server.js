@@ -144,7 +144,10 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
   app.use((_req, res) => res.status(404).json({ error: 'NOT_FOUND' }));
   app.use((err, _req, res, _next) => {
     console.error('[HTTP ERROR]', err?.message || err);
-    res.status(err?.status === 413 ? 413 : 500).json({ error: 'INTERNAL_ERROR' });
+    if (err?.status === 413) {
+      return res.status(413).json({ ok: false, error: 'PAYLOAD_TOO_LARGE', message: '上传内容超出体积上限（最大 25MB）' });
+    }
+    return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '服务器内部错误' });
   });
 
   app.portal = {

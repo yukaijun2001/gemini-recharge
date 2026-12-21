@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FALLBACK_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
 const FALLBACK_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
+const BLOCKED_UPSTREAM_EXT_API_RE = /\/api\/user\/extension\/(?:store-)?download\/?$/i;
+export const LOCAL_EXTENSION_DOWNLOAD_PATH = '/api/public/extension/download';
+const LOCAL_EXTENSION_FILENAME = 'extension.zip';
+const MAX_LOCAL_EXTENSION_BYTES = 25 * 1024 * 1024;
 
 function loadPackagedDefaults() {
   const file = path.join(APP_ROOT, 'default-config.json');
@@ -29,6 +33,39 @@ export function resolveDefaultGptUpstreamUrl() {
   const packaged = loadPackagedDefaults();
   const raw = String(packaged.gptUpstreamUrl || FALLBACK_GPT_UPSTREAM_URL).trim();
   return raw.replace(/\/+$/, '') || FALLBACK_GPT_UPSTREAM_URL;
+}
+
+export function resolveDefaultExtensionDownloadUrl(upstreamUrl = '') {
+  const base = String(upstreamUrl || resolveDefaultUpstreamUrl()).trim().replace(/\/+$/, '');
+  return base ? `${base}/app` : '';
+}
+
+export function normalizeExtensionDownloadUrl(rawUrl, upstreamUrl = '') {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return resolveDefaultExtensionDownloadUrl(upstreamUrl);
+  if (BLOCKED_UPSTREAM_EXT_API_RE.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return `${parsed.origin}/app`;
+    } catch {
+      return resolveDefaultExtensionDownloadUrl(upstreamUrl);
+    }
+  }
+  return trimmed;
+}
+
+function sanitizeExtensionFilename(rawName) {
+  const base = path.basename(String(rawName || '').trim()).replace(/[\r\n\0"\\\/]+/g, '');
+  const safe = base.replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]/g, '_').replace(/^\.+/, '');
+  if (!safe) return 'kc-gpay-hh-extension.zip';
+  const ensured = safe.toLowerCase().endsWith('.zip') ? safe : `${safe}.zip`;
+  return ensured.slice(0, 80);
+}
+
+function isValidZipBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return false;
+  // PK\x03\x04 (local header) / PK\x05\x06 (empty archive) / PK\x07\x08 (spanned)
+  return buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07);
 }
 import {
   resolveMasterKey,
@@ -348,7 +385,7 @@ function defaultState() {
   const ts = nowIso();
   const packaged = loadPackagedDefaults();
   const resolvedUpstream = resolveDefaultUpstreamUrl();
-  const defaultExtDownload = String(packaged.extensionDownloadUrl || (resolvedUpstream ? `${resolvedUpstream}/api/user/extension/download` : '')).trim();
+  const defaultExtDownload = normalizeExtensionDownloadUrl(packaged.extensionDownloadUrl, resolvedUpstream);
   return {
     version: 1,
     admin: null,
@@ -361,6 +398,7 @@ function defaultState() {
       announcement: '个人直用模式已启用：登录后直接选择套餐与地区即可自动开通，全程一单一会话。',
       supportContact: String(packaged.supportContact || '').trim(),
       extensionDownloadUrl: defaultExtDownload,
+      localExtensionFile: null,
       maintenanceMode: false,
       maintenanceMessage: '系统维护升级中，请稍后再试。',
       upstreamMode: packaged.upstreamMode === 'panel_local' ? 'panel_local' : 'platform_v1',
@@ -482,8 +520,12 @@ export class PortalDb {
       this.state.settings.gptUpstreamUrl = resolveDefaultGptUpstreamUrl();
       changed = true;
     }
-    if (!this.state.settings.extensionDownloadUrl && this.state.settings.upstreamUrl) {
-      this.state.settings.extensionDownloadUrl = `${this.state.settings.upstreamUrl}/api/user/extension/download`;
+    const normalizedExtUrl = normalizeExtensionDownloadUrl(
+      this.state.settings.extensionDownloadUrl,
+      this.state.settings.upstreamUrl
+    );
+    if (normalizedExtUrl !== this.state.settings.extensionDownloadUrl) {
+      this.state.settings.extensionDownloadUrl = normalizedExtUrl;
       changed = true;
     }
     if (!this.state.settings.instanceId) {
@@ -605,13 +647,19 @@ export class PortalDb {
     const rawKey = decryptSecret(s.upstreamApiKeyEnc, this.masterKey);
     const rawGptKey = decryptSecret(s.gptCardKeyEnc, this.masterKey);
     const rawTg = decryptSecret(s.tgBotTokenEnc, this.masterKey);
+    const upstreamUrl = s.upstreamUrl || resolveDefaultUpstreamUrl();
+    const extUrl = normalizeExtensionDownloadUrl(s.extensionDownloadUrl, upstreamUrl);
+    const localExt = this.getLocalExtensionInfo();
     return {
       siteName: s.siteName,
       siteSubtitle: s.siteSubtitle,
       siteUrl: s.siteUrl,
       announcement: s.announcement,
       supportContact: s.supportContact,
-      extensionDownloadUrl: s.extensionDownloadUrl,
+      extensionDownloadUrl: extUrl,
+      defaultExtensionDownloadUrl: resolveDefaultExtensionDownloadUrl(upstreamUrl),
+      localExtensionFile: localExt,
+      effectiveExtensionDownloadUrl: localExt ? LOCAL_EXTENSION_DOWNLOAD_PATH : extUrl,
       maintenanceMode: Boolean(s.maintenanceMode),
       maintenanceMessage: s.maintenanceMessage,
       upstreamMode: s.upstreamMode,
@@ -664,12 +712,17 @@ export class PortalDb {
 
   getPublicSettings() {
     const s = this.state.settings;
+    const upstreamUrl = s.upstreamUrl || resolveDefaultUpstreamUrl();
+    const localExt = this.getLocalExtensionInfo();
+    const fallbackUrl = normalizeExtensionDownloadUrl(s.extensionDownloadUrl, upstreamUrl);
     return {
       siteName: s.siteName,
       siteSubtitle: s.siteSubtitle,
       announcement: s.announcement,
       supportContact: s.supportContact,
-      extensionDownloadUrl: s.extensionDownloadUrl,
+      extensionDownloadUrl: localExt ? LOCAL_EXTENSION_DOWNLOAD_PATH : fallbackUrl,
+      extensionDownloadIsLocal: Boolean(localExt),
+      extensionDownloadFilename: localExt?.filename || '',
       maintenanceMode: Boolean(s.maintenanceMode),
       maintenanceMessage: s.maintenanceMessage,
       upstreamMode: s.upstreamMode,
@@ -678,6 +731,66 @@ export class PortalDb {
       cdkDisabled: true,
       personalMode: true
     };
+  }
+
+  getLocalExtensionFilePath() {
+    return path.join(this.dataDir, LOCAL_EXTENSION_FILENAME);
+  }
+
+  getLocalExtensionInfo() {
+    const filePath = this.getLocalExtensionFilePath();
+    try {
+      if (!fs.existsSync(filePath)) return null;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size < 22) return null;
+      const meta = this.state.settings.localExtensionFile || {};
+      return {
+        filename: sanitizeExtensionFilename(meta.filename || 'kc-gpay-hh-extension.zip'),
+        size: stat.size,
+        sha256: String(meta.sha256 || ''),
+        uploadedAt: meta.uploadedAt || stat.mtime.toISOString()
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  saveLocalExtensionFile(buffer, originalFilename = 'kc-gpay-hh-extension.zip') {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return { ok: false, status: 400, error: 'EMPTY_FILE', message: '请先选择有效的插件 .zip 文件' };
+    }
+    if (buffer.length > MAX_LOCAL_EXTENSION_BYTES) {
+      return { ok: false, status: 413, error: 'FILE_TOO_LARGE', message: '插件包体积超过 25MB 上限' };
+    }
+    if (!isValidZipBuffer(buffer)) {
+      return { ok: false, status: 400, error: 'INVALID_ZIP_FILE', message: '仅支持上传标准 .zip 格式的浏览器插件压缩包' };
+    }
+    const filename = sanitizeExtensionFilename(originalFilename);
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+    const filePath = this.getLocalExtensionFilePath();
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+    this.state.settings.localExtensionFile = {
+      filename,
+      size: buffer.length,
+      sha256,
+      uploadedAt: nowIso()
+    };
+    this.save();
+    return { ok: true, file: this.getLocalExtensionInfo() };
+  }
+
+  deleteLocalExtensionFile() {
+    const filePath = this.getLocalExtensionFilePath();
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch { /* ignore */ }
+    if (this.state.settings.localExtensionFile) {
+      this.state.settings.localExtensionFile = null;
+      this.save();
+    }
+    return { ok: true };
   }
 
   _prepareSettingsUpdate(rawPatch = {}) {
@@ -772,6 +885,21 @@ export class PortalDb {
       }
       patch.tgBotToken = token;
     }
+    if (typeof patch.extensionDownloadUrl === 'string') {
+      const trimmedExt = patch.extensionDownloadUrl.trim();
+      if (trimmedExt) {
+        const validRelative = trimmedExt.startsWith('/') && !trimmedExt.startsWith('//');
+        const validHttp = /^https?:\/\/.+/i.test(trimmedExt);
+        if (!validRelative && !validHttp) {
+          const err = new Error('插件下载地址格式无效（仅支持 http://、https:// 或站内相对路径）');
+          err.code = 'EXTENSION_URL_INVALID';
+          err.status = 400;
+          throw err;
+        }
+      }
+      const targetUpstream = (typeof patch.upstreamUrl === 'string' && patch.upstreamUrl.trim()) || s.upstreamUrl || resolveDefaultUpstreamUrl();
+      patch.extensionDownloadUrl = normalizeExtensionDownloadUrl(trimmedExt, targetUpstream);
+    }
     return {
       patch,
       nextUpstreamAllowlist,
@@ -784,7 +912,7 @@ export class PortalDb {
     const s = this.state.settings;
     const strFields = [
       'siteName', 'siteSubtitle', 'siteUrl', 'announcement', 'supportContact',
-      'extensionDownloadUrl', 'maintenanceMessage', 'defaultProxy', 'tgChatId', 'tgThreadId'
+      'maintenanceMessage', 'defaultProxy', 'tgChatId', 'tgThreadId'
     ];
     for (const f of strFields) {
       if (typeof patch[f] === 'string') s[f] = patch[f].trim();
@@ -804,6 +932,11 @@ export class PortalDb {
     if (typeof patch.upstreamUrl === 'string') {
       const cleaned = patch.upstreamUrl.trim().replace(/\/+$/, '');
       s.upstreamUrl = cleaned || resolveDefaultUpstreamUrl();
+    }
+    if (typeof patch.extensionDownloadUrl === 'string') {
+      s.extensionDownloadUrl = normalizeExtensionDownloadUrl(patch.extensionDownloadUrl, s.upstreamUrl);
+    } else if (!s.extensionDownloadUrl) {
+      s.extensionDownloadUrl = resolveDefaultExtensionDownloadUrl(s.upstreamUrl);
     }
     if (patch.upstreamMode === 'platform_v1' || patch.upstreamMode === 'panel_local') {
       s.upstreamMode = patch.upstreamMode;

@@ -340,11 +340,22 @@ async function loadPublicConfig() {
       $('announcement-bar').classList.remove('hidden');
     }
     if (s.extensionDownloadUrl) {
-      $('ext-download-btn').href = s.extensionDownloadUrl;
-      $('ext-download-btn').classList.remove('hidden');
-      if ($('side-ext-download-btn')) {
-        $('side-ext-download-btn').href = s.extensionDownloadUrl;
-        $('side-ext-download-btn').classList.remove('hidden');
+      const isLocalExt = Boolean(s.extensionDownloadIsLocal) || String(s.extensionDownloadUrl).startsWith('/');
+      const dlName = s.extensionDownloadFilename || 'kc-gpay-hh-extension.zip';
+      for (const el of [$('ext-download-btn'), $('side-ext-download-btn')]) {
+        if (!el) continue;
+        el.href = s.extensionDownloadUrl;
+        if (isLocalExt) {
+          el.removeAttribute('target');
+          el.setAttribute('download', dlName);
+          el.title = '直接下载本站托管的浏览器插件 (.zip)';
+        } else {
+          el.setAttribute('target', '_blank');
+          el.setAttribute('rel', 'noopener noreferrer');
+          el.removeAttribute('download');
+          el.title = '打开上游工作台下载预配置插件 (.zip)';
+        }
+        el.classList.remove('hidden');
       }
     }
     if (s.supportContact) {

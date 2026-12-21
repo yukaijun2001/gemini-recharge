@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import express from 'express';
 import { createRequireAdmin } from '../utils/admin-auth.js';
 
@@ -112,6 +113,35 @@ export function mountPublicRoutes({ app, db, redeemService }) {
   app.get('/api/public/cloud-login/status', requireAdmin, lookupLimiter, async (_req, res) => {
     const cloudLogin = await redeemService.getCloudLoginPublicStatus({ forceRefresh: true });
     return res.json({ ok: true, cloudLogin });
+  });
+
+  app.get('/api/public/extension/download', requireAdmin, (_req, res) => {
+    const info = db.getLocalExtensionInfo();
+    const filePath = db.getLocalExtensionFilePath();
+    if (!info || !fs.existsSync(filePath)) {
+      return res.status(404).json({
+        ok: false,
+        error: 'EXTENSION_FILE_NOT_FOUND',
+        message: '尚未在本站上传托管插件包，请先在后台上传或前往上游工作台下载'
+      });
+    }
+    const asciiBase = info.filename.replace(/[^A-Za-z0-9._-]/g, '_');
+    const asciiName = /[A-Za-z0-9]/.test(asciiBase.replace(/\.zip$/i, ''))
+      ? asciiBase
+      : 'kc-gpay-hh-extension.zip';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(info.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(info.filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'EXTENSION_READ_FAILED', message: '读取本地插件包失败' });
+      } else {
+        res.end();
+      }
+    });
+    return stream.pipe(res);
   });
 
   app.post('/api/public/cdk/verify', requireAdmin, (_req, res) => {

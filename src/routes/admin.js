@@ -546,6 +546,31 @@ export function mountAdminRoutes({
     }
   });
 
+  app.post('/api/admin/settings/extension-file', requireAdmin, express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
+    const rawHeader = String(req.get('x-extension-filename') || '').trim();
+    let filename = 'kc-gpay-hh-extension.zip';
+    if (rawHeader) {
+      try { filename = decodeURIComponent(rawHeader); } catch { filename = rawHeader; }
+    }
+    const result = db.saveLocalExtensionFile(req.body, filename);
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    return res.json({
+      ok: true,
+      file: result.file,
+      settings: db.getSanitizedSettings()
+    });
+  });
+
+  app.delete('/api/admin/settings/extension-file', requireAdmin, (_req, res) => {
+    db.deleteLocalExtensionFile();
+    return res.json({
+      ok: true,
+      settings: db.getSanitizedSettings()
+    });
+  });
+
   app.get('/api/admin/update-check', requireAdmin, async (_req, res) => {
     const raw = db.getRawSettings();
     const baseUrl = String(raw.upstreamUrl || '').trim().replace(/\/+$/, '');
