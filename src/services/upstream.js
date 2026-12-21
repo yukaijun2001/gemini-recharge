@@ -3,6 +3,8 @@
  */
 import { allowedUpstreamOrigins, inspectUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
 
+const DEFAULT_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
+
 function upstreamErrorDetail(data, status) {
   const detail = data?.detail || data?.message || (Array.isArray(data?.errors) ? data.errors.join(', ') : '');
   const text = String(detail || `上游返回 HTTP ${status}`).replace(/\s+/g, ' ').trim();
@@ -71,7 +73,7 @@ export class UpstreamClient {
 
   _target(override = {}) {
     const raw = this.db.getRawSettings();
-    const baseRaw = String(override.upstreamUrl || raw.upstreamUrl || '').trim();
+    const baseRaw = String(override.upstreamUrl || raw.upstreamUrl || DEFAULT_UPSTREAM_URL).trim();
     const allowLoopback = override.allowLoopbackUpstream !== undefined
       ? Boolean(override.allowLoopbackUpstream)
       : loopbackAllowed(raw);

@@ -5,8 +5,8 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FALLBACK_UPSTREAM_URL = '';
-const FALLBACK_GPT_UPSTREAM_URL = '';
+const FALLBACK_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
+const FALLBACK_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
 
 function loadPackagedDefaults() {
   const file = path.join(APP_ROOT, 'default-config.json');
@@ -21,14 +21,14 @@ function loadPackagedDefaults() {
 
 export function resolveDefaultUpstreamUrl() {
   const packaged = loadPackagedDefaults();
-  const raw = String(packaged.upstreamUrl || '').trim();
-  return raw.replace(/\/+$/, '');
+  const raw = String(packaged.upstreamUrl || FALLBACK_UPSTREAM_URL).trim();
+  return raw.replace(/\/+$/, '') || FALLBACK_UPSTREAM_URL;
 }
 
 export function resolveDefaultGptUpstreamUrl() {
   const packaged = loadPackagedDefaults();
-  const raw = String(packaged.gptUpstreamUrl || '').trim();
-  return raw.replace(/\/+$/, '');
+  const raw = String(packaged.gptUpstreamUrl || FALLBACK_GPT_UPSTREAM_URL).trim();
+  return raw.replace(/\/+$/, '') || FALLBACK_GPT_UPSTREAM_URL;
 }
 import {
   resolveMasterKey,
@@ -480,6 +480,10 @@ export class PortalDb {
     }
     if (!this.state.settings.gptUpstreamUrl) {
       this.state.settings.gptUpstreamUrl = resolveDefaultGptUpstreamUrl();
+      changed = true;
+    }
+    if (!this.state.settings.extensionDownloadUrl && this.state.settings.upstreamUrl) {
+      this.state.settings.extensionDownloadUrl = `${this.state.settings.upstreamUrl}/api/user/extension/download`;
       changed = true;
     }
     if (!this.state.settings.instanceId) {

@@ -1,6 +1,6 @@
 import { allowedGptUpstreamOrigins, inspectGptUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
 
-const DEFAULT_GPT_UPSTREAM_URL = '';
+const DEFAULT_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
 
 const GPT_ERROR_MESSAGES = {
   card_not_found: 'GPT 上游卡密不存在，请检查后台「GPT 卡密」配置',
