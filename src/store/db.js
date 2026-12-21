@@ -1,0 +1,1525 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const FALLBACK_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
+const FALLBACK_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
+
+function loadPackagedDefaults() {
+  const file = path.join(APP_ROOT, 'default-config.json');
+  try {
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch { /* ignore */ }
+  return {};
+}
+
+export function resolveDefaultUpstreamUrl() {
+  const packaged = loadPackagedDefaults();
+  const raw = String(process.env.UPSTREAM_URL || packaged.upstreamUrl || FALLBACK_UPSTREAM_URL).trim();
+  return raw.replace(/\/+$/, '') || FALLBACK_UPSTREAM_URL;
+}
+
+export function resolveDefaultGptUpstreamUrl() {
+  const packaged = loadPackagedDefaults();
+  const raw = String(process.env.GPT_UPSTREAM_URL || packaged.gptUpstreamUrl || FALLBACK_GPT_UPSTREAM_URL).trim();
+  return raw.replace(/\/+$/, '') || FALLBACK_GPT_UPSTREAM_URL;
+}
+import {
+  resolveMasterKey,
+  encryptSecret,
+  decryptSecret,
+  hashPassword,
+  verifyPassword,
+  sha256Hex,
+  randomToken,
+  randomId
+} from '../utils/crypto.js';
+import { DEFAULT_COUNTRIES, generateBillingAddress } from '../utils/address.js';
+import { validateCardInput, maskCardSummary } from '../utils/card.js';
+import {
+  generateTotpSecret,
+  verifyTotpToken,
+  buildOtpAuthUri,
+  generateBackupCodes
+} from '../utils/totp.js';
+import { generateQrSvg } from '../utils/qrcode.js';
+import { inspectUpstreamUrl, inspectGptUpstreamUrl, loopbackAllowed } from '../utils/safe-url.js';
+import { inspectTelegramApiBase, normalizeBotToken } from '../services/telegram.js';
+
+const DEFAULT_PLANS = [
+  {
+    id: 'plan_gemini_plus',
+    name: 'Google AI Plus',
+    upstreamPlanId: 'GEMINI_PLUS',
+    badge: '入门',
+    storage: '400 GB 云存储',
+    displayPrice: '月付订阅',
+    description: 'Google AI Plus 会员权益 + 400 GB Google One 云存储空间',
+    defaultCountry: 'HK',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 5
+  },
+  {
+    id: 'plan_gemini_plus_annual',
+    name: 'Google AI Plus 年付',
+    upstreamPlanId: 'GEMINI_PLUS_ANNUAL',
+    badge: '年付',
+    storage: '400 GB 云存储',
+    displayPrice: '年付订阅',
+    description: 'Google AI Plus 年付会员（12 个月）+ 400 GB Google One 空间',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 8
+  },
+  {
+    id: 'plan_gemini_pro',
+    name: 'Google AI Pro',
+    upstreamPlanId: 'GEMINI_PRO',
+    badge: '热门',
+    storage: '5 TB 云存储',
+    displayPrice: '月付订阅',
+    description: 'Gemini 2.5 Pro 满血模型 + Deep Research + Veo 视频生成 + 5 TB Google One 空间',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 10
+  },
+  {
+    id: 'plan_gemini_pro_annual',
+    name: 'Google AI Pro 年付',
+    upstreamPlanId: 'GEMINI_PRO_ANNUAL',
+    badge: '年付',
+    storage: '5 TB 云存储',
+    displayPrice: '年付订阅',
+    description: 'Google AI Pro 年付会员（12 个月）+ Deep Research + 5 TB Google One 空间',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 15
+  },
+  {
+    id: 'plan_gemini_ultra_5x',
+    name: 'Google AI Ultra 5X',
+    upstreamPlanId: 'GEMINI_ULTRA_5X',
+    badge: '旗舰',
+    storage: '20 TB 云存储',
+    displayPrice: '月付订阅',
+    description: '更高额度 Gemini Ultra 旗舰权益 + 20 TB 超大云端空间 + 优先算力通道（仅月付）',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 20
+  },
+  {
+    id: 'plan_gemini_ultra_20x',
+    serviceType: 'gemini',
+    orderMode: 'new',
+    cardBindMode: 'pool_card',
+    name: 'Google AI Ultra 20X',
+    upstreamPlanId: 'GEMINI_ULTRA_20X',
+    badge: '尊享',
+    storage: '30 TB 云存储',
+    displayPrice: '月付订阅',
+    description: '顶配 20X 算力配额 + 30 TB 空间 + 全系 Google AI 实验室前沿功能（仅月付）',
+    defaultCountry: 'US',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 30
+  },
+  {
+    id: 'plan_gemini_plus_upgrade_annual',
+    serviceType: 'gemini',
+    orderMode: 'upgrade_annual',
+    cardBindMode: 'auto',
+    name: 'Google AI Plus 升级年付',
+    upstreamPlanId: 'GEMINI_PLUS_ANNUAL',
+    badge: '升级年付',
+    storage: '400 GB 云存储',
+    displayPrice: '同套餐升年付',
+    description: '适用于已有 Google AI Plus 月付账号升级年付；支持账号已有卡复用或未绑卡自动绑卡，并自动记录账号绑定卡尾号',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 35
+  },
+  {
+    id: 'plan_gemini_pro_upgrade_annual',
+    serviceType: 'gemini',
+    orderMode: 'upgrade_annual',
+    cardBindMode: 'auto',
+    name: 'Google AI Pro 升级年付',
+    upstreamPlanId: 'GEMINI_PRO_ANNUAL',
+    badge: '升级年付',
+    storage: '5 TB 云存储',
+    displayPrice: '同套餐升年付',
+    description: '适用于已有 Google AI Pro 月付账号升级年付；支持账号已有卡复用或未绑卡自动绑卡，并自动记录账号绑定卡尾号',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 40
+  },
+  {
+    id: 'plan_gemini_ultra_5x_upgrade',
+    serviceType: 'gemini',
+    orderMode: 'upgrade_ultra',
+    cardBindMode: 'auto',
+    name: 'Google AI Ultra 5X 升级',
+    upstreamPlanId: 'GEMINI_ULTRA_5X',
+    badge: '升级旗舰',
+    storage: '20 TB 云存储',
+    displayPrice: '升级月付',
+    description: '适用于已有账号升级至 Google AI Ultra 5X；支持账号已有卡复用或未绑卡自动绑卡，并自动记录账号绑定卡尾号',
+    defaultCountry: 'JP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 45
+  },
+  {
+    id: 'plan_gemini_ultra_20x_upgrade',
+    serviceType: 'gemini',
+    orderMode: 'upgrade_ultra',
+    cardBindMode: 'auto',
+    name: 'Google AI Ultra 20X 升级',
+    upstreamPlanId: 'GEMINI_ULTRA_20X',
+    badge: '升级尊享',
+    storage: '30 TB 云存储',
+    displayPrice: '升级月付',
+    description: '适用于已有账号升级至 Google AI Ultra 20X；支持账号已有卡复用或未绑卡自动绑卡，并自动记录账号绑定卡尾号',
+    defaultCountry: 'US',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 50
+  },
+  {
+    id: 'plan_gpt_plus',
+    serviceType: 'gpt',
+    orderMode: 'new',
+    cardBindMode: 'pool_card',
+    name: 'ChatGPT Plus',
+    upstreamPlanId: 'plus',
+    badge: 'GPT 热门',
+    storage: 'ChatGPT Plus',
+    displayPrice: '月付订阅',
+    description: 'ChatGPT Plus 月付会员自动开通（粘贴 ChatGPT Session JSON，系统自动调度卡池完成订阅）',
+    defaultCountry: 'PH',
+    defaultCurrency: 'PHP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 60
+  },
+  {
+    id: 'plan_gpt_pro5',
+    serviceType: 'gpt',
+    orderMode: 'new',
+    cardBindMode: 'pool_card',
+    name: 'ChatGPT Pro 5X',
+    upstreamPlanId: 'pro5',
+    badge: 'GPT 进阶',
+    storage: 'ChatGPT Pro 5X',
+    displayPrice: '月付订阅',
+    description: 'ChatGPT Pro 5X 高配额会员自动开通（粘贴 ChatGPT Session JSON，系统自动调度卡池完成订阅）',
+    defaultCountry: 'PH',
+    defaultCurrency: 'PHP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 65
+  },
+  {
+    id: 'plan_gpt_pro20',
+    serviceType: 'gpt',
+    orderMode: 'new',
+    cardBindMode: 'pool_card',
+    name: 'ChatGPT Pro 20X',
+    upstreamPlanId: 'pro20',
+    badge: 'GPT 旗舰',
+    storage: 'ChatGPT Pro 20X',
+    displayPrice: '月付订阅',
+    description: 'ChatGPT Pro 20X 顶配会员自动开通（粘贴 ChatGPT Session JSON，系统自动调度卡池完成订阅）',
+    defaultCountry: 'PH',
+    defaultCurrency: 'PHP',
+    allowUserCountry: true,
+    cardGroupTag: '',
+    enabled: true,
+    sortOrder: 70
+  }
+];
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function resolveAdminSessionTtlMs() {
+  const raw = Number(process.env.ADMIN_SESSION_TTL_HOURS);
+  const hours = Number.isFinite(raw) && raw > 0 ? Math.min(168, Math.max(1, raw)) : 12;
+  return Math.round(hours * 60 * 60 * 1000);
+}
+
+function defaultState() {
+  const ts = nowIso();
+  const packaged = loadPackagedDefaults();
+  const resolvedUpstream = resolveDefaultUpstreamUrl();
+  const defaultExtDownload = String(packaged.extensionDownloadUrl || `${resolvedUpstream}/api/user/extension/download`).trim();
+  return {
+    version: 1,
+    admin: null,
+    adminSessions: [],
+    pending2fa: [],
+    settings: {
+      siteName: String(packaged.siteName || 'Gemini AI 自助兑换中心').trim(),
+      siteSubtitle: 'Google AI Pro / Ultra 专属 CDK 一键自动开通',
+      siteUrl: process.env.SITE_URL || '',
+      announcement: '支持插件一键授权或粘贴 Cookie 自动开通，全程一单一会话，安全无密。',
+      supportContact: String(packaged.supportContact || '').trim(),
+      extensionDownloadUrl: defaultExtDownload,
+      maintenanceMode: false,
+      maintenanceMessage: '系统维护升级中，请稍后再试。',
+      upstreamMode: (process.env.UPSTREAM_MODE || packaged.upstreamMode) === 'panel_local' ? 'panel_local' : 'platform_v1',
+      upstreamUrl: resolvedUpstream,
+      upstreamApiKeyEnc: '',
+      gptUpstreamUrl: resolveDefaultGptUpstreamUrl(),
+      gptCardKeyEnc: '',
+      defaultProxy: '',
+      allowedRegions: [],
+      pauseOnRegionLock: true,
+      extensionOnlyAuth: true,
+      cloudLoginEnabled: false,
+      pollIntervalMs: 3000,
+      orderTimeoutSec: 360,
+      cardStrategy: 'least_used', // least_used | round_robin | fill_first
+      cardRoundRobinIdx: 0,
+      autoRefundCdkOnFail: true,
+      autoDeclineCardOnPaymentDeclined: true,
+      lowCardThreshold: 3,
+      lowCdkThreshold: 5,
+      tgEnabled: false,
+      tgBotTokenEnc: '',
+      tgChatId: '',
+      tgThreadId: '',
+      tgApiBase: 'https://api.telegram.org',
+      tgEvents: {
+        orderCreated: true,
+        orderSuccess: true,
+        orderFailed: true,
+        orderThreeDs: true,
+        orderRegionLock: true,
+        lowCard: true,
+        lowCdk: true,
+        adminLogin: true
+      }
+    },
+    plans: DEFAULT_PLANS.map((p) => ({ ...p, createdAt: ts, updatedAt: ts })),
+    countries: DEFAULT_COUNTRIES.map((c) => ({ ...c, createdAt: ts, updatedAt: ts })),
+    cards: [],
+    cdks: [],
+    orders: [],
+    tgLogs: []
+  };
+}
+
+export class PortalDb {
+  constructor({ dataDir }) {
+    this.dataDir = path.resolve(dataDir);
+    fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+    this.dbFile = path.join(this.dataDir, 'portal-db.json');
+    this.masterKey = resolveMasterKey(this.dataDir);
+    this.bootstrapAdminInfo = null;
+    this.state = this._load();
+    this._ensureBootstrap();
+  }
+
+  _load() {
+    if (!fs.existsSync(this.dbFile)) {
+      return defaultState();
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.dbFile, 'utf8'));
+      const base = defaultState();
+      return {
+        ...base,
+        ...parsed,
+        settings: {
+          ...base.settings,
+          ...(parsed.settings || {}),
+          tgEvents: { ...base.settings.tgEvents, ...(parsed.settings?.tgEvents || {}) }
+        }
+      };
+    } catch {
+      return defaultState();
+    }
+  }
+
+  save() {
+    const tmp = `${this.dbFile}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, this.dbFile);
+  }
+
+  _ensureBootstrap() {
+    let changed = false;
+    if (!this.state.admin) {
+      const username = String(process.env.ADMIN_USER || 'admin').trim() || 'admin';
+      const envPass = String(process.env.ADMIN_PASS || '').trim();
+      const password = envPass || crypto.randomBytes(9).toString('base64url');
+      this.state.admin = {
+        username,
+        passwordHash: hashPassword(password),
+        totpEnabled: false,
+        totpSecretEnc: '',
+        pendingTotpSecretEnc: '',
+        backupCodeHashes: [],
+        createdAt: nowIso(),
+        updatedAt: nowIso()
+      };
+      this.bootstrapAdminInfo = { username, password, fromEnv: Boolean(envPass) };
+      changed = true;
+    }
+    if (process.env.UPSTREAM_API_KEY && !this.state.settings.upstreamApiKeyEnc) {
+      this.state.settings.upstreamApiKeyEnc = encryptSecret(process.env.UPSTREAM_API_KEY.trim(), this.masterKey);
+      changed = true;
+    }
+    if (!this.state.settings.upstreamUrl) {
+      this.state.settings.upstreamUrl = resolveDefaultUpstreamUrl();
+      changed = true;
+    }
+    if (process.env.GPT_CARD_KEY && !this.state.settings.gptCardKeyEnc) {
+      this.state.settings.gptCardKeyEnc = encryptSecret(process.env.GPT_CARD_KEY.trim(), this.masterKey);
+      changed = true;
+    }
+    if (!this.state.settings.gptUpstreamUrl) {
+      this.state.settings.gptUpstreamUrl = resolveDefaultGptUpstreamUrl();
+      changed = true;
+    }
+    if (!this.state.settings.instanceId) {
+      this.state.settings.instanceId = randomId('portal');
+      changed = true;
+    }
+    // 兼容旧库：补齐默认字段及新增的 Gemini 升级套餐 / ChatGPT 套餐
+    const existingPlanIds = new Set((this.state.plans || []).map((p) => p.id));
+    for (const p of this.state.plans || []) {
+      if (!p.serviceType) {
+        p.serviceType = 'gemini';
+        changed = true;
+      }
+      if (!p.orderMode) {
+        p.orderMode = 'new';
+        changed = true;
+      }
+      if (!p.cardBindMode) {
+        p.cardBindMode = 'pool_card';
+        changed = true;
+      }
+    }
+    const ts = nowIso();
+    for (const def of DEFAULT_PLANS) {
+      if (!existingPlanIds.has(def.id) && (def.serviceType === 'gpt' || def.orderMode !== 'new')) {
+        this.state.plans.push({ ...def, createdAt: ts, updatedAt: ts });
+        existingPlanIds.add(def.id);
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  getBootstrapAdmin() {
+    return this.bootstrapAdminInfo;
+  }
+
+  getInstanceId() {
+    if (!this.state.settings.instanceId) {
+      this.state.settings.instanceId = randomId('portal');
+      this.save();
+    }
+    return this.state.settings.instanceId;
+  }
+
+  recordDetectedOrigin(origin) {
+    const clean = String(origin || '').trim().replace(/\/+$/, '');
+    if (!clean || !/^https?:\/\/[^/\s]+$/i.test(clean)) return;
+    const host = clean.replace(/^https?:\/\//i, '').split(':')[0].toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.local')) return;
+    if (this.state.settings.detectedOrigin !== clean) {
+      this.state.settings.detectedOrigin = clean;
+      this.save();
+    }
+  }
+
+  // ---------------- Settings ----------------
+  getRawSettings() {
+    const s = this.state.settings;
+    return {
+      ...s,
+      upstreamApiKey: decryptSecret(s.upstreamApiKeyEnc, this.masterKey),
+      gptCardKey: decryptSecret(s.gptCardKeyEnc, this.masterKey),
+      tgBotToken: decryptSecret(s.tgBotTokenEnc, this.masterKey)
+    };
+  }
+
+  getSanitizedSettings() {
+    const s = this.state.settings;
+    const rawKey = decryptSecret(s.upstreamApiKeyEnc, this.masterKey);
+    const rawGptKey = decryptSecret(s.gptCardKeyEnc, this.masterKey);
+    const rawTg = decryptSecret(s.tgBotTokenEnc, this.masterKey);
+    return {
+      siteName: s.siteName,
+      siteSubtitle: s.siteSubtitle,
+      siteUrl: s.siteUrl,
+      announcement: s.announcement,
+      supportContact: s.supportContact,
+      extensionDownloadUrl: s.extensionDownloadUrl,
+      maintenanceMode: Boolean(s.maintenanceMode),
+      maintenanceMessage: s.maintenanceMessage,
+      upstreamMode: s.upstreamMode,
+      upstreamUrl: s.upstreamUrl || resolveDefaultUpstreamUrl(),
+      defaultUpstreamUrl: resolveDefaultUpstreamUrl(),
+      hasUpstreamApiKey: Boolean(rawKey),
+      upstreamApiKeyMasked: rawKey ? `${rawKey.slice(0, 8)}••••${rawKey.slice(-4)}` : '',
+      gptUpstreamUrl: s.gptUpstreamUrl || resolveDefaultGptUpstreamUrl(),
+      defaultGptUpstreamUrl: resolveDefaultGptUpstreamUrl(),
+      hasGptCardKey: Boolean(rawGptKey),
+      gptCardKeyMasked: rawGptKey ? `${rawGptKey.slice(0, 6)}••••${rawGptKey.slice(-4)}` : '',
+      defaultProxy: s.defaultProxy,
+      allowedRegions: Array.isArray(s.allowedRegions) ? s.allowedRegions : [],
+      pauseOnRegionLock: s.pauseOnRegionLock !== false,
+      extensionOnlyAuth: s.extensionOnlyAuth !== false,
+      cloudLoginEnabled: Boolean(s.cloudLoginEnabled),
+      pollIntervalMs: s.pollIntervalMs,
+      orderTimeoutSec: s.orderTimeoutSec,
+      cardStrategy: s.cardStrategy,
+      autoRefundCdkOnFail: Boolean(s.autoRefundCdkOnFail),
+      autoDeclineCardOnPaymentDeclined: Boolean(s.autoDeclineCardOnPaymentDeclined),
+      lowCardThreshold: Number(s.lowCardThreshold || 0),
+      lowCdkThreshold: Number(s.lowCdkThreshold || 0),
+      tgEnabled: Boolean(s.tgEnabled),
+      hasTgBotToken: Boolean(rawTg),
+      tgBotTokenMasked: rawTg ? `${rawTg.slice(0, 6)}••••${rawTg.slice(-4)}` : '',
+      tgChatId: s.tgChatId,
+      tgThreadId: s.tgThreadId,
+      tgApiBase: s.tgApiBase,
+      tgEvents: { ...s.tgEvents }
+    };
+  }
+
+  getPublicSettings() {
+    const s = this.state.settings;
+    return {
+      siteName: s.siteName,
+      siteSubtitle: s.siteSubtitle,
+      announcement: s.announcement,
+      supportContact: s.supportContact,
+      extensionDownloadUrl: s.extensionDownloadUrl,
+      maintenanceMode: Boolean(s.maintenanceMode),
+      maintenanceMessage: s.maintenanceMessage,
+      upstreamMode: s.upstreamMode,
+      autoRefundCdkOnFail: Boolean(s.autoRefundCdkOnFail),
+      extensionOnlyAuth: s.extensionOnlyAuth !== false,
+      cloudLoginEnabled: Boolean(s.cloudLoginEnabled)
+    };
+  }
+
+  updateSettings(patch = {}) {
+    if (typeof patch.upstreamUrl === 'string' && patch.upstreamUrl.trim()) {
+      const checked = inspectUpstreamUrl(patch.upstreamUrl.trim(), { allowLoopback: loopbackAllowed() });
+      if (!checked.ok) {
+        const err = new Error(checked.message);
+        err.code = checked.error;
+        err.status = 400;
+        throw err;
+      }
+      patch = { ...patch, upstreamUrl: checked.origin };
+    }
+    if (typeof patch.gptUpstreamUrl === 'string' && patch.gptUpstreamUrl.trim()) {
+      const checked = inspectGptUpstreamUrl(patch.gptUpstreamUrl.trim(), { allowLoopback: loopbackAllowed() });
+      if (!checked.ok) {
+        const err = new Error(`GPT 上游地址无效：${checked.message}`);
+        err.code = checked.error;
+        err.status = 400;
+        throw err;
+      }
+      patch = { ...patch, gptUpstreamUrl: checked.origin };
+    }
+    if (typeof patch.tgApiBase === 'string' && patch.tgApiBase.trim()) {
+      const checked = inspectTelegramApiBase(patch.tgApiBase.trim());
+      if (!checked.ok) {
+        const err = new Error(checked.message);
+        err.code = checked.error;
+        err.status = 400;
+        throw err;
+      }
+      patch = { ...patch, tgApiBase: checked.origin };
+    }
+    if (typeof patch.tgBotToken === 'string' && patch.tgBotToken.trim() && !patch.tgBotToken.includes('••••')) {
+      const token = normalizeBotToken(patch.tgBotToken);
+      if (!token) {
+        const err = new Error('Telegram Bot Token 格式无效');
+        err.code = 'TG_BOT_TOKEN_INVALID';
+        err.status = 400;
+        throw err;
+      }
+      patch = { ...patch, tgBotToken: token };
+    }
+    const s = this.state.settings;
+    const strFields = [
+      'siteName', 'siteSubtitle', 'siteUrl', 'announcement', 'supportContact',
+      'extensionDownloadUrl', 'maintenanceMessage', 'defaultProxy', 'tgChatId', 'tgThreadId'
+    ];
+    for (const f of strFields) {
+      if (typeof patch[f] === 'string') s[f] = patch[f].trim();
+    }
+    if (patch.allowedRegions !== undefined) {
+      const rawList = Array.isArray(patch.allowedRegions)
+        ? patch.allowedRegions
+        : String(patch.allowedRegions || '').split(/[,，\s]+/);
+      const cleaned = [];
+      for (const item of rawList) {
+        const code = String(item || '').trim().toUpperCase();
+        if (/^[A-Z]{2}$/.test(code) && !cleaned.includes(code)) cleaned.push(code);
+        if (cleaned.length >= 30) break;
+      }
+      s.allowedRegions = cleaned;
+    }
+    if (typeof patch.upstreamUrl === 'string') {
+      const cleaned = patch.upstreamUrl.trim().replace(/\/+$/, '');
+      s.upstreamUrl = cleaned || resolveDefaultUpstreamUrl();
+    }
+    if (patch.upstreamMode === 'platform_v1' || patch.upstreamMode === 'panel_local') {
+      s.upstreamMode = patch.upstreamMode;
+    }
+    if (typeof patch.upstreamApiKey === 'string' && patch.upstreamApiKey.trim() && !patch.upstreamApiKey.includes('••••')) {
+      s.upstreamApiKeyEnc = encryptSecret(patch.upstreamApiKey.trim(), this.masterKey);
+    }
+    if (patch.clearUpstreamApiKey === true) {
+      s.upstreamApiKeyEnc = '';
+    }
+    if (typeof patch.gptUpstreamUrl === 'string') {
+      const cleaned = patch.gptUpstreamUrl.trim().replace(/\/+$/, '');
+      s.gptUpstreamUrl = cleaned || resolveDefaultGptUpstreamUrl();
+    }
+    if (typeof patch.gptCardKey === 'string' && patch.gptCardKey.trim() && !patch.gptCardKey.includes('••••')) {
+      s.gptCardKeyEnc = encryptSecret(patch.gptCardKey.trim(), this.masterKey);
+    }
+    if (patch.clearGptCardKey === true) {
+      s.gptCardKeyEnc = '';
+    }
+    if (typeof patch.tgBotToken === 'string' && patch.tgBotToken.trim() && !patch.tgBotToken.includes('••••')) {
+      s.tgBotTokenEnc = encryptSecret(patch.tgBotToken.trim(), this.masterKey);
+    }
+    if (patch.clearTgBotToken === true) {
+      s.tgBotTokenEnc = '';
+    }
+    if (typeof patch.tgApiBase === 'string' && patch.tgApiBase.trim()) {
+      s.tgApiBase = patch.tgApiBase.trim().replace(/\/+$/, '');
+    }
+    if (['least_used', 'round_robin', 'fill_first'].includes(patch.cardStrategy)) {
+      s.cardStrategy = patch.cardStrategy;
+    }
+    const boolFields = ['maintenanceMode', 'autoRefundCdkOnFail', 'autoDeclineCardOnPaymentDeclined', 'tgEnabled', 'pauseOnRegionLock', 'extensionOnlyAuth', 'cloudLoginEnabled'];
+    for (const f of boolFields) {
+      if (typeof patch[f] === 'boolean') s[f] = patch[f];
+    }
+    if (patch.pollIntervalMs !== undefined) {
+      s.pollIntervalMs = Math.max(1500, Math.min(30000, Number(patch.pollIntervalMs) || 3000));
+    }
+    if (patch.orderTimeoutSec !== undefined) {
+      s.orderTimeoutSec = Math.max(60, Math.min(1800, Number(patch.orderTimeoutSec) || 360));
+    }
+    if (patch.lowCardThreshold !== undefined) {
+      s.lowCardThreshold = Math.max(0, Math.min(1000, Number(patch.lowCardThreshold) || 0));
+    }
+    if (patch.lowCdkThreshold !== undefined) {
+      s.lowCdkThreshold = Math.max(0, Math.min(10000, Number(patch.lowCdkThreshold) || 0));
+    }
+    if (patch.tgEvents && typeof patch.tgEvents === 'object') {
+      for (const k of Object.keys(s.tgEvents)) {
+        if (typeof patch.tgEvents[k] === 'boolean') s.tgEvents[k] = patch.tgEvents[k];
+      }
+    }
+    this.save();
+    return this.getSanitizedSettings();
+  }
+
+  // ---------------- Admin Auth & 2FA ----------------
+  getAdminProfile() {
+    const a = this.state.admin;
+    const now = Date.now();
+    const activeSessions = (this.state.adminSessions || []).filter((s) => s.expiresAt > now).length;
+    return {
+      username: a.username,
+      totpEnabled: Boolean(a.totpEnabled),
+      backupCodesRemaining: Array.isArray(a.backupCodeHashes) ? a.backupCodeHashes.length : 0,
+      activeSessions,
+      sessionTtlHours: Math.round(resolveAdminSessionTtlMs() / (60 * 60 * 1000)),
+      updatedAt: a.updatedAt
+    };
+  }
+
+  authenticateAdminPassword(username, password) {
+    const a = this.state.admin;
+    const userMatch = String(username || '').trim() === a.username;
+    const passMatch = verifyPassword(String(password || ''), a.passwordHash);
+    if (!userMatch || !passMatch) {
+      return { ok: false, error: 'INVALID_CREDENTIALS' };
+    }
+    if (a.totpEnabled) {
+      this._pruneSessions();
+      const tempToken = randomToken(24);
+      this.state.pending2fa.push({
+        tokenHash: sha256Hex(tempToken),
+        username: a.username,
+        expiresAt: Date.now() + 5 * 60 * 1000
+      });
+      this.save();
+      return { ok: true, require2fa: true, tempToken };
+    }
+    return { ok: true, require2fa: false };
+  }
+
+  verifyAdmin2faLogin(tempToken, code) {
+    this._pruneSessions();
+    const hash = sha256Hex(tempToken);
+    const idx = this.state.pending2fa.findIndex((p) => p.tokenHash === hash && p.expiresAt > Date.now());
+    if (idx < 0) return { ok: false, error: 'TWO_FA_SESSION_EXPIRED' };
+
+    const a = this.state.admin;
+    const secret = decryptSecret(a.totpSecretEnc, this.masterKey);
+    const clean = String(code || '').trim().toUpperCase();
+    let verified = false;
+    let usedBackup = false;
+
+    if (verifyTotpToken(secret, clean)) {
+      verified = true;
+    } else if (/^[A-F0-9]{4}-[A-F0-9]{4}$/.test(clean)) {
+      const codeHash = sha256Hex(clean);
+      const bIdx = (a.backupCodeHashes || []).indexOf(codeHash);
+      if (bIdx >= 0) {
+        a.backupCodeHashes.splice(bIdx, 1);
+        verified = true;
+        usedBackup = true;
+      }
+    }
+
+    if (!verified) return { ok: false, error: 'INVALID_TWO_FA_CODE' };
+    this.state.pending2fa.splice(idx, 1);
+    this.save();
+    return { ok: true, usedBackup };
+  }
+
+  createAdminSession({ ip = '', ua = '' } = {}) {
+    this._pruneSessions();
+    const token = randomToken(32);
+    const ttlMs = resolveAdminSessionTtlMs();
+    const expiresAt = Date.now() + ttlMs;
+    this.state.adminSessions.push({
+      tokenHash: sha256Hex(token),
+      username: this.state.admin.username,
+      ip,
+      ua: String(ua || '').slice(0, 200),
+      createdAt: nowIso(),
+      expiresAt
+    });
+    this.save();
+    return { token, expiresAt, ttlSec: Math.floor(ttlMs / 1000) };
+  }
+
+  verifyAdminSession(token) {
+    if (!token) return null;
+    const hash = sha256Hex(token);
+    const s = this.state.adminSessions.find((item) => item.tokenHash === hash && item.expiresAt > Date.now());
+    return s ? this.getAdminProfile() : null;
+  }
+
+  revokeAdminSession(token) {
+    if (!token) return;
+    const hash = sha256Hex(token);
+    this.state.adminSessions = this.state.adminSessions.filter((item) => item.tokenHash !== hash);
+    this.save();
+  }
+
+  revokeAllAdminSessions({ exceptToken = null } = {}) {
+    const keepHash = exceptToken ? sha256Hex(exceptToken) : null;
+    const before = this.state.adminSessions.length;
+    this.state.adminSessions = keepHash
+      ? this.state.adminSessions.filter((item) => item.tokenHash === keepHash && item.expiresAt > Date.now())
+      : [];
+    this.state.pending2fa = [];
+    this.save();
+    return { revokedCount: Math.max(0, before - this.state.adminSessions.length) };
+  }
+
+  _pruneSessions() {
+    const now = Date.now();
+    this.state.adminSessions = this.state.adminSessions.filter((s) => s.expiresAt > now).slice(-50);
+    this.state.pending2fa = this.state.pending2fa.filter((p) => p.expiresAt > now).slice(-20);
+  }
+
+  changeAdminPassword(oldPassword, newPassword, newUsername) {
+    const a = this.state.admin;
+    if (!verifyPassword(String(oldPassword || ''), a.passwordHash)) {
+      return { error: 'OLD_PASSWORD_WRONG' };
+    }
+    if (String(newPassword || '').length < 8) {
+      return { error: 'PASSWORD_TOO_SHORT' };
+    }
+    if (typeof newUsername === 'string' && newUsername.trim().length >= 3) {
+      a.username = newUsername.trim();
+    }
+    a.passwordHash = hashPassword(newPassword);
+    a.updatedAt = nowIso();
+    // 改密后立即强制清空全部已登录会话与待验证 2FA 会话，防止旧 Cookie 继续访问
+    this.state.adminSessions = [];
+    this.state.pending2fa = [];
+    this.save();
+    return { ok: true, reloginRequired: true, profile: this.getAdminProfile() };
+  }
+
+  beginTotpSetup() {
+    const a = this.state.admin;
+    const secret = generateTotpSecret(20);
+    a.pendingTotpSecretEnc = encryptSecret(secret, this.masterKey);
+    this.save();
+    const otpauthUri = buildOtpAuthUri({
+      issuer: this.state.settings.siteName || 'Gemini CDK Portal',
+      account: a.username,
+      secret
+    });
+    const qrSvg = generateQrSvg(otpauthUri);
+    return { secret, otpauthUri, qrSvg };
+  }
+
+  confirmTotpSetup(code) {
+    const a = this.state.admin;
+    const pending = decryptSecret(a.pendingTotpSecretEnc, this.masterKey);
+    if (!pending) return { error: 'NO_PENDING_TOTP' };
+    if (!verifyTotpToken(pending, code)) return { error: 'INVALID_TWO_FA_CODE' };
+    const backupCodes = generateBackupCodes(8);
+    a.totpSecretEnc = a.pendingTotpSecretEnc;
+    a.pendingTotpSecretEnc = '';
+    a.totpEnabled = true;
+    a.backupCodeHashes = backupCodes.map((c) => sha256Hex(c));
+    a.updatedAt = nowIso();
+    this.save();
+    return { ok: true, backupCodes, profile: this.getAdminProfile() };
+  }
+
+  disableTotp(password, code) {
+    const a = this.state.admin;
+    if (!verifyPassword(String(password || ''), a.passwordHash)) {
+      return { error: 'INVALID_PASSWORD' };
+    }
+    if (a.totpEnabled) {
+      const secret = decryptSecret(a.totpSecretEnc, this.masterKey);
+      const clean = String(code || '').trim().toUpperCase();
+      const okTotp = verifyTotpToken(secret, clean);
+      const okBackup = (a.backupCodeHashes || []).includes(sha256Hex(clean));
+      if (!okTotp && !okBackup) return { error: 'INVALID_TWO_FA_CODE' };
+    }
+    a.totpEnabled = false;
+    a.totpSecretEnc = '';
+    a.pendingTotpSecretEnc = '';
+    a.backupCodeHashes = [];
+    a.updatedAt = nowIso();
+    this.save();
+    return { ok: true, profile: this.getAdminProfile() };
+  }
+
+  regenerateBackupCodes(code) {
+    const a = this.state.admin;
+    if (!a.totpEnabled) return { error: 'TOTP_NOT_ENABLED' };
+    const secret = decryptSecret(a.totpSecretEnc, this.masterKey);
+    if (!verifyTotpToken(secret, code)) return { error: 'INVALID_TWO_FA_CODE' };
+    const backupCodes = generateBackupCodes(8);
+    a.backupCodeHashes = backupCodes.map((c) => sha256Hex(c));
+    a.updatedAt = nowIso();
+    this.save();
+    return { ok: true, backupCodes, profile: this.getAdminProfile() };
+  }
+
+  // ---------------- Plans ----------------
+  listPlans({ onlyEnabled = false } = {}) {
+    let list = [...this.state.plans];
+    if (onlyEnabled) list = list.filter((p) => p.enabled);
+    return list.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+  }
+
+  getPlan(id) {
+    return this.state.plans.find((p) => p.id === id) || null;
+  }
+
+  createPlan(body) {
+    const name = String(body.name || '').trim();
+    const serviceType = String(body.serviceType || 'gemini').trim().toLowerCase() === 'gpt' ? 'gpt' : 'gemini';
+    const rawUpstreamPlanId = String(body.upstreamPlanId || '').trim();
+    const upstreamPlanId = serviceType === 'gpt' ? rawUpstreamPlanId.toLowerCase() : rawUpstreamPlanId.toUpperCase();
+    if (!name || !upstreamPlanId) return { error: 'PLAN_NAME_AND_UPSTREAM_ID_REQUIRED' };
+    const rawOrderMode = String(body.orderMode || 'new').trim().toLowerCase();
+    const orderMode = serviceType === 'gpt'
+      ? 'new'
+      : (['new', 'upgrade_annual', 'upgrade_ultra'].includes(rawOrderMode) ? rawOrderMode : 'new');
+    const rawCardBindMode = String(body.cardBindMode || (orderMode === 'new' ? 'pool_card' : 'auto')).trim().toLowerCase();
+    const cardBindMode = serviceType === 'gpt'
+      ? 'pool_card'
+      : (['pool_card', 'existing_card', 'auto'].includes(rawCardBindMode) ? rawCardBindMode : 'pool_card');
+    const ts = nowIso();
+    const plan = {
+      id: randomId('plan'),
+      serviceType,
+      orderMode,
+      cardBindMode,
+      name,
+      upstreamPlanId,
+      badge: String(body.badge || '').trim().slice(0, 16),
+      storage: String(body.storage || '').trim().slice(0, 40),
+      displayPrice: String(body.displayPrice || '').trim().slice(0, 40),
+      description: String(body.description || '').trim().slice(0, 300),
+      defaultCountry: String(body.defaultCountry || (serviceType === 'gpt' ? 'PH' : 'JP')).trim().toUpperCase(),
+      defaultCurrency: String(body.defaultCurrency || '').trim().toUpperCase().slice(0, 8),
+      allowUserCountry: body.allowUserCountry !== false,
+      cardGroupTag: String(body.cardGroupTag || '').trim(),
+      enabled: body.enabled !== false,
+      sortOrder: Number(body.sortOrder ?? 100),
+      createdAt: ts,
+      updatedAt: ts
+    };
+    this.state.plans.push(plan);
+    this.save();
+    return { plan };
+  }
+
+  updatePlan(id, body) {
+    const plan = this.getPlan(id);
+    if (!plan) return { error: 'PLAN_NOT_FOUND' };
+    if (typeof body.serviceType === 'string') {
+      plan.serviceType = body.serviceType.trim().toLowerCase() === 'gpt' ? 'gpt' : 'gemini';
+    }
+    const effectiveServiceType = plan.serviceType || 'gemini';
+    if (typeof body.name === 'string' && body.name.trim()) plan.name = body.name.trim();
+    if (typeof body.upstreamPlanId === 'string' && body.upstreamPlanId.trim()) {
+      plan.upstreamPlanId = effectiveServiceType === 'gpt'
+        ? body.upstreamPlanId.trim().toLowerCase()
+        : body.upstreamPlanId.trim().toUpperCase();
+    }
+    if (typeof body.orderMode === 'string') {
+      const m = body.orderMode.trim().toLowerCase();
+      plan.orderMode = effectiveServiceType === 'gpt'
+        ? 'new'
+        : (['new', 'upgrade_annual', 'upgrade_ultra'].includes(m) ? m : 'new');
+    }
+    if (typeof body.cardBindMode === 'string') {
+      const bm = body.cardBindMode.trim().toLowerCase();
+      plan.cardBindMode = effectiveServiceType === 'gpt'
+        ? 'pool_card'
+        : (['pool_card', 'existing_card', 'auto'].includes(bm) ? bm : 'pool_card');
+    }
+    for (const f of ['badge', 'storage', 'displayPrice', 'description', 'cardGroupTag']) {
+      if (typeof body[f] === 'string') plan[f] = body[f].trim();
+    }
+    if (typeof body.defaultCurrency === 'string') {
+      plan.defaultCurrency = body.defaultCurrency.trim().toUpperCase().slice(0, 8);
+    }
+    if (typeof body.defaultCountry === 'string' && body.defaultCountry.trim()) {
+      plan.defaultCountry = body.defaultCountry.trim().toUpperCase();
+    }
+    if (typeof body.allowUserCountry === 'boolean') plan.allowUserCountry = body.allowUserCountry;
+    if (typeof body.enabled === 'boolean') plan.enabled = body.enabled;
+    if (body.sortOrder !== undefined) plan.sortOrder = Number(body.sortOrder) || 0;
+    plan.updatedAt = nowIso();
+    this.save();
+    return { plan };
+  }
+
+  deletePlan(id) {
+    const idx = this.state.plans.findIndex((p) => p.id === id);
+    if (idx < 0) return { error: 'PLAN_NOT_FOUND' };
+    const hasUnusedCdk = this.state.cdks.some((c) => c.planId === id && c.status === 'unused');
+    if (hasUnusedCdk) return { error: 'PLAN_HAS_UNUSED_CDKS' };
+    this.state.plans.splice(idx, 1);
+    this.save();
+    return { ok: true };
+  }
+
+  // ---------------- Countries ----------------
+  listCountries({ onlyEnabled = false } = {}) {
+    let list = [...this.state.countries];
+    if (onlyEnabled) list = list.filter((c) => c.enabled);
+    return list.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+  }
+
+  getCountry(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    return this.state.countries.find((c) => c.code === clean) || null;
+  }
+
+  upsertCountry(body) {
+    const code = String(body.code || '').trim().toUpperCase();
+    const name = String(body.name || '').trim();
+    if (!/^[A-Z]{2}$/.test(code) || !name) return { error: 'INVALID_COUNTRY_FIELDS' };
+    const existing = this.getCountry(code);
+    const ts = nowIso();
+    if (existing) {
+      existing.name = name;
+      if (typeof body.enName === 'string') existing.enName = body.enName.trim();
+      if (typeof body.flag === 'string') existing.flag = body.flag.trim();
+      if (typeof body.currency === 'string') existing.currency = body.currency.trim().toUpperCase();
+      if (typeof body.proxy === 'string') existing.proxy = body.proxy.trim();
+      if (typeof body.enabled === 'boolean') existing.enabled = body.enabled;
+      if (body.sortOrder !== undefined) existing.sortOrder = Number(body.sortOrder) || 0;
+      if (typeof body.note === 'string') existing.note = body.note.trim();
+      existing.updatedAt = ts;
+      this.save();
+      return { country: existing };
+    }
+    const country = {
+      code,
+      name,
+      enName: String(body.enName || code).trim(),
+      flag: String(body.flag || '🌐').trim(),
+      currency: String(body.currency || 'USD').trim().toUpperCase(),
+      proxy: String(body.proxy || '').trim(),
+      enabled: body.enabled !== false,
+      sortOrder: Number(body.sortOrder ?? 100),
+      note: String(body.note || '').trim(),
+      createdAt: ts,
+      updatedAt: ts
+    };
+    this.state.countries.push(country);
+    this.save();
+    return { country };
+  }
+
+  deleteCountry(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    const idx = this.state.countries.findIndex((c) => c.code === clean);
+    if (idx < 0) return { error: 'COUNTRY_NOT_FOUND' };
+    this.state.countries.splice(idx, 1);
+    this.save();
+    return { ok: true };
+  }
+
+  // ---------------- Card Pool ----------------
+  _publicCard(c) {
+    const remaining = Math.max(0, Number(c.maxUses || 1) - Number(c.usedCount || 0));
+    return {
+      id: c.id,
+      brand: c.brand,
+      bin: c.bin,
+      last4: c.last4,
+      masked: maskCardSummary(c),
+      exp: c.exp,
+      holder: c.holder,
+      country: c.country,
+      address1: c.address1,
+      address2: c.address2,
+      city: c.city,
+      region: c.region,
+      postal: c.postal,
+      phone: c.phone,
+      groupTag: c.groupTag || 'default',
+      maxUses: c.maxUses,
+      usedCount: c.usedCount,
+      inUseCount: c.inUseCount || 0,
+      remaining,
+      cooldownSec: c.cooldownSec || 0,
+      lastUsedAt: c.lastUsedAt || null,
+      status: c.status,
+      lastError: c.lastError || '',
+      note: c.note || '',
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt
+    };
+  }
+
+  listCards({ status = '', country = '', groupTag = '', q = '' } = {}) {
+    const needle = String(q || '').trim().toLowerCase();
+    return this.state.cards
+      .filter((c) => {
+        if (status && c.status !== status) return false;
+        if (country && c.country !== country.toUpperCase()) return false;
+        if (groupTag && c.groupTag !== groupTag) return false;
+        if (needle) {
+          const hay = `${c.bin} ${c.last4} ${c.holder} ${c.groupTag} ${c.note} ${c.country}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .map((c) => this._publicCard(c));
+  }
+
+  getCardStats() {
+    let total = 0;
+    let active = 0;
+    let exhausted = 0;
+    let declined = 0;
+    let disabled = 0;
+    let remainingUses = 0;
+    for (const c of this.state.cards) {
+      total += 1;
+      if (c.status === 'active') {
+        active += 1;
+        remainingUses += Math.max(0, (c.maxUses || 1) - (c.usedCount || 0));
+      } else if (c.status === 'exhausted') exhausted += 1;
+      else if (c.status === 'declined') declined += 1;
+      else disabled += 1;
+    }
+    return { total, active, exhausted, declined, disabled, remainingUses };
+  }
+
+  addCard(input) {
+    const checked = validateCardInput(input);
+    if (!checked.ok) return { error: 'CARD_INVALID', details: checked.errors };
+    const cardData = checked.card;
+    const numberHash = sha256Hex(cardData.number);
+    if (this.state.cards.some((c) => c.numberHash === numberHash)) {
+      return { error: 'CARD_DUPLICATE', details: [`卡号尾号 ${cardData.last4} 已存在于卡池中`] };
+    }
+    const ts = nowIso();
+    const record = {
+      id: randomId('card'),
+      numberEnc: encryptSecret(cardData.number, this.masterKey),
+      cvvEnc: encryptSecret(cardData.cvv, this.masterKey),
+      numberHash,
+      brand: cardData.brand,
+      bin: cardData.bin,
+      last4: cardData.last4,
+      exp: cardData.exp,
+      holder: cardData.holder,
+      country: cardData.country,
+      address1: cardData.address1,
+      address2: cardData.address2,
+      city: cardData.city,
+      region: cardData.region,
+      postal: cardData.postal,
+      phone: cardData.phone,
+      groupTag: cardData.groupTag,
+      maxUses: cardData.maxUses,
+      usedCount: 0,
+      inUseCount: 0,
+      cooldownSec: cardData.cooldownSec,
+      lastUsedAt: null,
+      status: 'active',
+      lastError: '',
+      note: cardData.note,
+      createdAt: ts,
+      updatedAt: ts
+    };
+    this.state.cards.push(record);
+    this.save();
+    return { card: this._publicCard(record) };
+  }
+
+  batchAddCards(items) {
+    const added = [];
+    const skipped = [];
+    for (const item of items) {
+      const res = this.addCard(item);
+      if (res.error) skipped.push({ last4: item.last4, error: res.error, details: res.details });
+      else added.push(res.card);
+    }
+    return { added, skipped };
+  }
+
+  updateCard(id, patch = {}) {
+    const card = this.state.cards.find((c) => c.id === id);
+    if (!card) return { error: 'CARD_NOT_FOUND' };
+    for (const f of ['holder', 'address1', 'address2', 'city', 'region', 'postal', 'phone', 'groupTag', 'note']) {
+      if (typeof patch[f] === 'string') card[f] = patch[f].trim();
+    }
+    if (typeof patch.country === 'string' && patch.country.trim()) {
+      card.country = patch.country.trim().toUpperCase();
+    }
+    if (patch.maxUses !== undefined) {
+      card.maxUses = Math.max(1, Math.min(10000, Number(patch.maxUses) || 1));
+    }
+    if (patch.cooldownSec !== undefined) {
+      card.cooldownSec = Math.max(0, Math.min(86400, Number(patch.cooldownSec) || 0));
+    }
+    if (patch.resetUsage === true) {
+      card.usedCount = 0;
+      card.inUseCount = 0;
+      card.lastError = '';
+      if (card.status === 'exhausted' || card.status === 'declined') card.status = 'active';
+    }
+    if (['active', 'disabled', 'exhausted', 'declined'].includes(patch.status)) {
+      card.status = patch.status;
+      if (patch.status === 'active') card.lastError = '';
+    }
+    card.updatedAt = nowIso();
+    this.save();
+    return { card: this._publicCard(card) };
+  }
+
+  deleteCard(id) {
+    const idx = this.state.cards.findIndex((c) => c.id === id);
+    if (idx < 0) return { error: 'CARD_NOT_FOUND' };
+    this.state.cards.splice(idx, 1);
+    this.save();
+    return { ok: true };
+  }
+
+  /**
+   * 原子挑选并占用一张可用卡，生成完整上游 card payload（缺少账单字段时按目标国家自动生成）
+   */
+  acquireCardForOrder({ countryCode, groupTag = '' }) {
+    const now = Date.now();
+    const targetCountry = String(countryCode || 'JP').toUpperCase();
+    const wantedGroup = String(groupTag || '').trim();
+
+    const eligible = this.state.cards.filter((c) => {
+      if (c.status !== 'active') return false;
+      const usedTotal = Number(c.usedCount || 0) + Number(c.inUseCount || 0);
+      if (usedTotal >= Number(c.maxUses || 1)) return false;
+      if (wantedGroup && c.groupTag !== wantedGroup) return false;
+      if (c.country !== 'ANY' && c.country !== targetCountry) return false;
+      if (c.cooldownSec > 0 && c.lastUsedAt) {
+        const elapsed = (now - new Date(c.lastUsedAt).getTime()) / 1000;
+        if (elapsed < c.cooldownSec) return false;
+      }
+      return true;
+    });
+
+    if (!eligible.length) {
+      return { error: 'NO_AVAILABLE_CARD' };
+    }
+
+    // 优先匹配指定国家的专属卡，其次匹配 ANY 通用卡
+    const exactCountry = eligible.filter((c) => c.country === targetCountry);
+    const pool = exactCountry.length ? exactCountry : eligible;
+
+    const strategy = this.state.settings.cardStrategy || 'least_used';
+    let chosen;
+    if (strategy === 'fill_first') {
+      pool.sort((a, b) => (b.usedCount - a.usedCount) || (a.createdAt || '').localeCompare(b.createdAt || ''));
+      chosen = pool[0];
+    } else if (strategy === 'round_robin') {
+      const idx = (this.state.settings.cardRoundRobinIdx || 0) % pool.length;
+      this.state.settings.cardRoundRobinIdx = idx + 1;
+      chosen = pool[idx];
+    } else {
+      // least_used
+      pool.sort((a, b) => ((a.usedCount + (a.inUseCount || 0)) - (b.usedCount + (b.inUseCount || 0)))
+        || (a.lastUsedAt || '').localeCompare(b.lastUsedAt || ''));
+      chosen = pool[0];
+    }
+
+    chosen.inUseCount = Number(chosen.inUseCount || 0) + 1;
+    chosen.lastUsedAt = nowIso();
+    chosen.updatedAt = nowIso();
+    this.save();
+
+    const generated = generateBillingAddress(targetCountry);
+    const rawNumber = decryptSecret(chosen.numberEnc, this.masterKey);
+    const rawCvv = decryptSecret(chosen.cvvEnc, this.masterKey);
+
+    return {
+      cardId: chosen.id,
+      masked: maskCardSummary(chosen),
+      last4: chosen.last4 || String(rawNumber || '').replace(/\D+/g, '').slice(-4),
+      payload: {
+        number: rawNumber,
+        exp: chosen.exp,
+        cvv: rawCvv,
+        holder: chosen.holder || generated.holder,
+        country: chosen.country === 'ANY' ? targetCountry : chosen.country,
+        address1: chosen.address1 || generated.address1,
+        address2: chosen.address2 || '',
+        city: chosen.city || generated.city,
+        region: chosen.region || generated.region,
+        postal: chosen.postal || generated.postal,
+        phone: chosen.phone || generated.phone
+      }
+    };
+  }
+
+  finalizeCardUsage(cardId, { succeeded, declined = false, errorNote = '' }) {
+    const card = this.state.cards.find((c) => c.id === cardId);
+    if (!card) return;
+    card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
+    if (succeeded) {
+      card.usedCount = Number(card.usedCount || 0) + 1;
+      if (card.usedCount >= Number(card.maxUses || 1)) {
+        card.status = 'exhausted';
+      }
+    } else if (declined && this.state.settings.autoDeclineCardOnPaymentDeclined) {
+      card.status = 'declined';
+      card.lastError = errorNote || '上游反馈银行卡拒付/余额不足';
+    }
+    card.updatedAt = nowIso();
+    this.save();
+  }
+
+  // ---------------- CDKs ----------------
+  _formatCdk(c) {
+    const plan = this.getPlan(c.planId);
+    const expired = Boolean(c.expiresAt && new Date(c.expiresAt).getTime() < Date.now());
+    const effectiveStatus = c.status === 'unused' && expired ? 'expired' : c.status;
+    return {
+      ...c,
+      effectiveStatus,
+      planName: plan?.name || c.planName || '未知套餐',
+      upstreamPlanId: plan?.upstreamPlanId || ''
+    };
+  }
+
+  listCdks({ status = '', planId = '', q = '', limit = 300 } = {}) {
+    const needle = String(q || '').trim().toLowerCase();
+    return this.state.cdks
+      .map((c) => this._formatCdk(c))
+      .filter((c) => {
+        if (status && c.effectiveStatus !== status) return false;
+        if (planId && c.planId !== planId) return false;
+        if (needle) {
+          const hay = `${c.code} ${c.batchNote} ${c.usedEmail || ''} ${c.planName}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, Math.max(1, Math.min(1000, Number(limit) || 300)));
+  }
+
+  getCdkByCode(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    const raw = this.state.cdks.find((c) => c.code === clean);
+    return raw ? this._formatCdk(raw) : null;
+  }
+
+  getUnusedCdkCount(planId = null) {
+    const now = Date.now();
+    return this.state.cdks.filter((c) => {
+      if (c.status !== 'unused') return false;
+      if (planId && c.planId !== planId) return false;
+      if (c.expiresAt && new Date(c.expiresAt).getTime() < now) return false;
+      return true;
+    }).length;
+  }
+
+  generateCdks({ count = 1, planId, prefix = 'GMN', countryOverride = '', batchNote = '', expiresAt = null, createdBy = 'admin' }) {
+    const plan = this.getPlan(planId);
+    if (!plan) return { error: 'PLAN_NOT_FOUND' };
+    const n = Math.max(1, Math.min(500, Number(count) || 1));
+    const safePrefix = String(prefix || 'GMN').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'GMN';
+    const override = String(countryOverride || '').trim().toUpperCase();
+    const existingSet = new Set(this.state.cdks.map((c) => c.code));
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const makeSegment = (len) => {
+      let s = '';
+      const bytes = crypto.randomBytes(len);
+      for (let i = 0; i < len; i += 1) s += alphabet[bytes[i] % alphabet.length];
+      return s;
+    };
+
+    const created = [];
+    const ts = nowIso();
+    for (let i = 0; i < n; i += 1) {
+      let code;
+      do {
+        code = `${safePrefix}-${makeSegment(4)}-${makeSegment(4)}-${makeSegment(4)}`;
+      } while (existingSet.has(code));
+      existingSet.add(code);
+      const record = {
+        id: randomId('cdk'),
+        code,
+        planId: plan.id,
+        planName: plan.name,
+        countryOverride: /^[A-Z]{2}$/.test(override) ? override : '',
+        status: 'unused',
+        batchNote: String(batchNote || '').trim().slice(0, 100),
+        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+        orderId: null,
+        usedEmail: null,
+        usedAt: null,
+        createdBy,
+        createdAt: ts,
+        updatedAt: ts
+      };
+      this.state.cdks.push(record);
+      created.push(this._formatCdk(record));
+    }
+    this.save();
+    return { cdks: created };
+  }
+
+  updateCdk(id, patch = {}) {
+    const cdk = this.state.cdks.find((c) => c.id === id);
+    if (!cdk) return { error: 'CDK_NOT_FOUND' };
+    if (patch.status === 'unused') {
+      cdk.status = 'unused';
+      cdk.orderId = null;
+      cdk.usedEmail = null;
+      cdk.usedAt = null;
+    } else if (patch.status === 'disabled' && cdk.status !== 'used') {
+      cdk.status = 'disabled';
+    }
+    if (typeof patch.batchNote === 'string') cdk.batchNote = patch.batchNote.trim();
+    if (typeof patch.countryOverride === 'string') {
+      const ov = patch.countryOverride.trim().toUpperCase();
+      cdk.countryOverride = /^[A-Z]{2}$/.test(ov) ? ov : '';
+    }
+    cdk.updatedAt = nowIso();
+    this.save();
+    return { cdk: this._formatCdk(cdk) };
+  }
+
+  deleteCdk(id) {
+    const idx = this.state.cdks.findIndex((c) => c.id === id);
+    if (idx < 0) return { error: 'CDK_NOT_FOUND' };
+    this.state.cdks.splice(idx, 1);
+    this.save();
+    return { ok: true };
+  }
+
+  lockCdk(cdkId, { orderId, email }) {
+    const cdk = this.state.cdks.find((c) => c.id === cdkId);
+    if (!cdk) return { error: 'CDK_NOT_FOUND' };
+    if (cdk.status !== 'unused') return { error: 'CDK_NOT_AVAILABLE' };
+    if (cdk.expiresAt && new Date(cdk.expiresAt).getTime() < Date.now()) {
+      return { error: 'CDK_EXPIRED' };
+    }
+    cdk.status = 'locked';
+    cdk.orderId = orderId;
+    cdk.usedEmail = email || null;
+    cdk.updatedAt = nowIso();
+    this.save();
+    return { cdk };
+  }
+
+  markCdkUsed(cdkId, { email }) {
+    const cdk = this.state.cdks.find((c) => c.id === cdkId);
+    if (!cdk) return;
+    cdk.status = 'used';
+    cdk.usedEmail = email || cdk.usedEmail;
+    cdk.usedAt = nowIso();
+    cdk.updatedAt = nowIso();
+    this.save();
+  }
+
+  releaseCdk(cdkId) {
+    const cdk = this.state.cdks.find((c) => c.id === cdkId);
+    if (!cdk) return false;
+    cdk.status = 'unused';
+    cdk.orderId = null;
+    cdk.usedEmail = null;
+    cdk.usedAt = null;
+    cdk.updatedAt = nowIso();
+    this.save();
+    return true;
+  }
+
+  // ---------------- Orders ----------------
+  createOrder(record) {
+    this.state.orders.unshift(record);
+    this.save();
+    return record;
+  }
+
+  getOrder(id) {
+    return this.state.orders.find((o) => o.id === id || o.orderNo === id) || null;
+  }
+
+  getOrderByCdkCode(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    return this.state.orders.find((o) => o.cdkCode === clean) || null;
+  }
+
+  updateOrder(id, updater) {
+    const order = this.state.orders.find((o) => o.id === id);
+    if (!order) return null;
+    if (typeof updater === 'function') updater(order);
+    else Object.assign(order, updater);
+    order.updatedAt = nowIso();
+    this.save();
+    return order;
+  }
+
+  listOrders({ status = '', country = '', q = '', limit = 200 } = {}) {
+    const needle = String(q || '').trim().toLowerCase();
+    return this.state.orders
+      .filter((o) => {
+        if (status && o.status !== status) return false;
+        if (country && o.countryCode !== country.toUpperCase()) return false;
+        if (needle) {
+          const hay = `${o.orderNo} ${o.cdkCode} ${o.email || ''} ${o.planName} ${o.upstreamOrderId || ''} ${o.cardMasked || ''} ${o.boundCardLast4 || ''} ${o.serviceType || 'gemini'} ${o.orderMode || 'new'}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      })
+      .slice(0, Math.max(1, Math.min(500, Number(limit) || 200)));
+  }
+
+  deleteOrder(id) {
+    const idx = this.state.orders.findIndex((o) => o.id === id);
+    if (idx < 0) return { error: 'ORDER_NOT_FOUND' };
+    this.state.orders.splice(idx, 1);
+    this.save();
+    return { ok: true };
+  }
+
+  // ---------------- TG Logs & Dashboard Stats ----------------
+  appendTgLog(entry) {
+    this.state.tgLogs.unshift({
+      id: randomId('tg'),
+      at: nowIso(),
+      ...entry
+    });
+    if (this.state.tgLogs.length > 100) this.state.tgLogs.length = 100;
+    this.save();
+  }
+
+  listTgLogs(limit = 30) {
+    return this.state.tgLogs.slice(0, limit);
+  }
+
+  getDashboardStats() {
+    const todayPrefix = nowIso().slice(0, 10);
+    let ordersTotal = this.state.orders.length;
+    let ordersToday = 0;
+    let ordersSuccess = 0;
+    let ordersRunning = 0;
+    let ordersFailed = 0;
+    for (const o of this.state.orders) {
+      if ((o.createdAt || '').startsWith(todayPrefix)) ordersToday += 1;
+      if (o.status === 'SUCCESS') ordersSuccess += 1;
+      else if (o.status === 'RUNNING' || o.status === 'SUBMITTING' || o.status === 'PENDING') ordersRunning += 1;
+      else if (o.status === 'FAILED') ordersFailed += 1;
+    }
+    const cdksUnused = this.getUnusedCdkCount();
+    const cdksUsed = this.state.cdks.filter((c) => c.status === 'used').length;
+    const cardStats = this.getCardStats();
+    const activeCountries = this.state.countries.filter((c) => c.enabled).length;
+    const activePlans = this.state.plans.filter((p) => p.enabled).length;
+    return {
+      ordersTotal,
+      ordersToday,
+      ordersSuccess,
+      ordersRunning,
+      ordersFailed,
+      successRate: (ordersSuccess + ordersFailed) > 0
+        ? Math.round((ordersSuccess / (ordersSuccess + ordersFailed)) * 100)
+        : 100,
+      cdksTotal: this.state.cdks.length,
+      cdksUnused,
+      cdksUsed,
+      cardStats,
+      activeCountries,
+      activePlans
+    };
+  }
+}

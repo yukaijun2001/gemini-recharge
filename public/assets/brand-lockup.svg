@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 56" width="280" height="56" fill="none">
+  <rect x="4" y="8" width="40" height="40" rx="10" fill="#0E141E"/>
+  <rect x="4.75" y="8.75" width="38.5" height="38.5" rx="9.25" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+  <path d="M24 15.5L36.5 28L24 40.5L11.5 28L24 15.5Z" stroke="#3B82F6" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M24 20.75L31.25 28L24 35.25L16.75 28L24 20.75Z" fill="#0052FF" fill-opacity="0.22" stroke="#F3F6FA" stroke-width="1.5" stroke-linejoin="round"/>
+  <circle cx="24" cy="28" r="2.25" fill="#10B981"/>
+  <text x="56" y="27" fill="#0E141E" font-family="Inter, -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="17" font-weight="700" letter-spacing="-0.3">GEMINI CDK PORTAL</text>
+  <text x="56" y="43" fill="#637083" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5" font-weight="600" letter-spacing="1.2">AUTOMATED SETTLEMENT SYSTEM</text>
+</svg>

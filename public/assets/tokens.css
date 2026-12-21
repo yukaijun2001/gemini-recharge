@@ -1,0 +1,297 @@
+/* ==========================================================================
+   Gemini CDK Portal — Enterprise Design Token Architecture (v2.0)
+   Style: Minimalist Institutional Fintech
+   Tiers: 1. Primitives  ->  2. Semantic (Light / Dark)  ->  3. Component
+   ========================================================================== */
+
+:root {
+  /* ---------------- Tier 1: Primitive Color Scales ---------------- */
+  --p-white: #ffffff;
+  --p-black: #05070a;
+
+  --p-slate-25: #fafbfd;
+  --p-slate-50: #f6f7f9;
+  --p-slate-100: #eef1f5;
+  --p-slate-150: #e4e8ef;
+  --p-slate-200: #d5dce6;
+  --p-slate-300: #b8c2d1;
+  --p-slate-400: #8795a8;
+  --p-slate-500: #637083;
+  --p-slate-600: #475467;
+  --p-slate-700: #344054;
+  --p-slate-800: #1d2635;
+  --p-slate-850: #141b26;
+  --p-slate-900: #0e141e;
+  --p-slate-950: #090c10;
+
+  /* Institutional Fintech Cobalt */
+  --p-cobalt-50: #eff5ff;
+  --p-cobalt-100: #dbe8ff;
+  --p-cobalt-200: #bfd6ff;
+  --p-cobalt-400: #3b82f6;
+  --p-cobalt-500: #1a66ff;
+  --p-cobalt-600: #0052ff;
+  --p-cobalt-700: #0041cc;
+  --p-cobalt-900: #0b245c;
+
+  /* Settlement Emerald */
+  --p-emerald-50: #ecfdf5;
+  --p-emerald-100: #d1fae5;
+  --p-emerald-400: #34d399;
+  --p-emerald-500: #10b981;
+  --p-emerald-600: #059669;
+  --p-emerald-700: #047857;
+
+  /* Caution Amber */
+  --p-amber-50: #fffbeb;
+  --p-amber-100: #fef3c7;
+  --p-amber-400: #fbbf24;
+  --p-amber-500: #f59e0b;
+  --p-amber-600: #d97706;
+  --p-amber-700: #b45309;
+
+  /* Critical Rose */
+  --p-rose-50: #fef2f2;
+  --p-rose-100: #fee2e2;
+  --p-rose-400: #f87171;
+  --p-rose-500: #ef4444;
+  --p-rose-600: #dc2626;
+  --p-rose-700: #b91c1c;
+
+  /* ---------------- Tier 1: Typography ---------------- */
+  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.8125rem;    /* 13px */
+  --text-base: 0.875rem;   /* 14px */
+  --text-md: 0.9375rem;    /* 15px */
+  --text-lg: 1.0625rem;    /* 17px */
+  --text-xl: 1.25rem;      /* 20px */
+  --text-2xl: 1.5rem;      /* 24px */
+  --text-3xl: 2.125rem;    /* 34px */
+
+  /* ---------------- Tier 1: Spacing Scale (4px base) ---------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---------------- Tier 1: Radii & Motion ---------------- */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 9999px;
+
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 280ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---------------- Tier 1: Z-Index Layers ---------------- */
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-sidebar: 30;
+  --z-modal: 60;
+  --z-toast: 100;
+
+  /* ---------------- Tier 2: Semantic Tokens (Light — Default) ---------------- */
+  color-scheme: light;
+
+  --surface-canvas: var(--p-slate-50);
+  --surface-primary: var(--p-white);
+  --surface-secondary: var(--p-slate-25);
+  --surface-subtle: var(--p-slate-100);
+  --surface-hover: #f1f4f9;
+  --surface-topbar: rgba(255, 255, 255, 0.88);
+  --surface-backdrop: rgba(9, 12, 16, 0.56);
+
+  --ink-primary: var(--p-slate-900);
+  --ink-secondary: var(--p-slate-600);
+  --ink-tertiary: var(--p-slate-500);
+  --ink-inverse: var(--p-white);
+
+  --border-subtle: rgba(14, 20, 30, 0.07);
+  --border-default: rgba(14, 20, 30, 0.11);
+  --border-strong: rgba(14, 20, 30, 0.18);
+
+  --brand-primary: var(--p-cobalt-600);
+  --brand-primary-hover: var(--p-cobalt-700);
+  --brand-primary-soft: rgba(0, 82, 255, 0.08);
+  --brand-primary-border: rgba(0, 82, 255, 0.24);
+  --brand-ink: var(--p-cobalt-600);
+
+  --cta-solid-bg: var(--p-slate-900);
+  --cta-solid-hover: var(--p-slate-800);
+  --cta-solid-ink: var(--p-white);
+
+  --status-ok: var(--p-emerald-600);
+  --status-ok-bg: var(--p-emerald-50);
+  --status-ok-border: rgba(5, 150, 105, 0.26);
+
+  --status-warn: var(--p-amber-700);
+  --status-warn-bg: var(--p-amber-50);
+  --status-warn-border: rgba(217, 119, 6, 0.28);
+
+  --status-bad: var(--p-rose-600);
+  --status-bad-bg: var(--p-rose-50);
+  --status-bad-border: rgba(220, 38, 38, 0.26);
+
+  --status-info: var(--p-cobalt-600);
+  --status-info-bg: var(--p-cobalt-50);
+  --status-info-border: rgba(0, 82, 255, 0.22);
+
+  --shadow-xs: 0 1px 2px rgba(14, 20, 30, 0.04);
+  --shadow-sm: 0 1px 3px rgba(14, 20, 30, 0.05), 0 1px 2px rgba(14, 20, 30, 0.03);
+  --shadow-card: 0 1px 2px rgba(14, 20, 30, 0.04), 0 8px 24px -12px rgba(14, 20, 30, 0.08);
+  --shadow-elevated: 0 16px 40px -12px rgba(14, 20, 30, 0.16), 0 2px 6px rgba(14, 20, 30, 0.06);
+  --focus-ring: 0 0 0 3px rgba(0, 82, 255, 0.16);
+
+  --grid-line: rgba(14, 20, 30, 0.035);
+}
+
+/* ---------------- Tier 2: Semantic Tokens (Dark) ---------------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --surface-canvas: var(--p-slate-950);
+  --surface-primary: var(--p-slate-900);
+  --surface-secondary: var(--p-slate-850);
+  --surface-subtle: #18202c;
+  --surface-hover: #1c2534;
+  --surface-topbar: rgba(9, 12, 16, 0.84);
+  --surface-backdrop: rgba(2, 4, 8, 0.76);
+
+  --ink-primary: #f3f6fa;
+  --ink-secondary: #9aa6b8;
+  --ink-tertiary: #6e7b8e;
+  --ink-inverse: var(--p-slate-950);
+
+  --border-subtle: rgba(255, 255, 255, 0.065);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.19);
+
+  --brand-primary: var(--p-cobalt-500);
+  --brand-primary-hover: var(--p-cobalt-400);
+  --brand-primary-soft: rgba(59, 130, 246, 0.14);
+  --brand-primary-border: rgba(59, 130, 246, 0.34);
+  --brand-ink: #60a5fa;
+
+  --cta-solid-bg: #f3f6fa;
+  --cta-solid-hover: #ffffff;
+  --cta-solid-ink: var(--p-slate-950);
+
+  --status-ok: var(--p-emerald-400);
+  --status-ok-bg: rgba(16, 185, 129, 0.12);
+  --status-ok-border: rgba(52, 211, 153, 0.28);
+
+  --status-warn: var(--p-amber-400);
+  --status-warn-bg: rgba(245, 158, 11, 0.12);
+  --status-warn-border: rgba(251, 191, 36, 0.28);
+
+  --status-bad: var(--p-rose-400);
+  --status-bad-bg: rgba(239, 68, 68, 0.12);
+  --status-bad-border: rgba(248, 113, 113, 0.28);
+
+  --status-info: #60a5fa;
+  --status-info-bg: rgba(59, 130, 246, 0.13);
+  --status-info-border: rgba(96, 165, 250, 0.3);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
+  --shadow-elevated: 0 24px 56px -12px rgba(0, 0, 0, 0.72);
+  --focus-ring: 0 0 0 3px rgba(59, 130, 246, 0.28);
+
+  --grid-line: rgba(255, 255, 255, 0.03);
+}
+
+/* ---------------- Base Reset & Shared Utilities ---------------- */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  min-height: 100vh;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--ink-secondary);
+}
+
+.text-ok {
+  color: var(--status-ok) !important;
+}
+
+.text-warn {
+  color: var(--status-warn) !important;
+}
+
+.text-bad {
+  color: var(--status-bad) !important;
+}
+
+.icon-svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+.icon-svg-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.icon-svg-lg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

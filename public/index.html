@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini AI 自助兑换中心</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/tokens.css?v=1.2.5b">
+  <link rel="stylesheet" href="/assets/portal.css?v=1.2.5b">
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/gemini">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/assets/brand-logo.svg" alt="" width="36" height="36">
+        </span>
+        <div class="brand-copy">
+          <div class="brand-name" id="site-name">Gemini AI 自助兑换中心</div>
+          <div class="brand-sub" id="site-subtitle">Google AI Pro / Ultra 专属 CDK 自动开通</div>
+        </div>
+      </a>
+
+      <nav class="nav-tabs" role="tablist" aria-label="主导航">
+        <button class="nav-tab active" data-view="redeem" type="button" role="tab" aria-selected="true">
+          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4"/><path d="M15 12h2"/></svg>
+          <span>CDK 兑换</span>
+        </button>
+        <button class="nav-tab" data-view="lookup" type="button" role="tab" aria-selected="false">
+          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>进度查询</span>
+        </button>
+        <button class="nav-tab" data-view="guide" type="button" role="tab" aria-selected="false">
+          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>使用教程</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="ext-badge" id="ext-badge" title="浏览器插件检测状态">
+          <span class="dot"></span>
+          <span id="ext-badge-text">检测插件中...</span>
+        </span>
+        <a class="btn btn-ghost btn-sm hidden" id="ext-download-btn" target="_blank" rel="noopener">
+          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+          <span>下载插件</span>
+        </a>
+        <button class="icon-btn" id="theme-toggle" type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-wrap">
+    <div class="notice-bar hidden" id="announcement-bar" role="status">
+      <span class="notice-tag">公告</span>
+      <span id="announcement-text"></span>
+    </div>
+
+    <div class="maintenance-card hidden" id="maintenance-banner" role="alert">
+      <div class="maintenance-icon" aria-hidden="true">
+        <svg class="icon-svg icon-svg-lg" width="20" height="20" viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+      </div>
+      <h2>系统维护中</h2>
+      <p id="maintenance-text">系统正在升级维护，请稍后再试。</p>
+    </div>
+
+    <!-- 主兑换视图 -->
+    <section id="view-redeem">
+      <div class="hero-banner">
+        <img class="hero-banner-media" src="/assets/images/hero-fintech-banner.jpg" alt="" aria-hidden="true" loading="eager">
+        <div class="hero-banner-scrim" aria-hidden="true"></div>
+        <div class="hero-banner-content">
+          <div class="hero-pill">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>24H 全自动结算 · 一单一会话 · 零密码存储</span>
+          </div>
+          <h1>输入 CDK，一键开通 <span class="hero-accent">Google AI &amp; ChatGPT</span> 订阅</h1>
+          <p class="hero-desc">支持 Google AI 新购/升级年付/升级 Ultra（兼容已有卡与未绑卡）及 ChatGPT Plus / Pro 自动兑换，全程一单一会话、零密码存储。</p>
+          <div class="hero-metrics" aria-label="服务保障指标">
+            <div class="hero-metric">
+              <span class="hero-metric-val mono">AES-256</span>
+              <span class="hero-metric-label">会话隔离即用即毁</span>
+            </div>
+            <div class="hero-metric-sep" aria-hidden="true"></div>
+            <div class="hero-metric">
+              <span class="hero-metric-val mono">20–90s</span>
+              <span class="hero-metric-label">全自动通道激活</span>
+            </div>
+            <div class="hero-metric-sep" aria-hidden="true"></div>
+            <div class="hero-metric">
+              <span class="hero-metric-val mono">Auto-Refund</span>
+              <span class="hero-metric-label">异常自动释放 CDK</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 支持套餐分组切换与展示条 -->
+      <div class="plans-group-tabs hidden" id="plans-group-tabs" role="tablist" aria-label="套餐分组"></div>
+      <div class="plans-strip" id="plans-strip"></div>
+
+      <!-- 主兑换卡片 -->
+      <div class="card redeem-card">
+        <div class="stepper" id="redeem-stepper" aria-label="兑换流程">
+          <div class="step active" data-step="1">
+            <span class="step-num mono">01</span>
+            <span class="step-label">验证兑换码</span>
+          </div>
+          <div class="step-line" aria-hidden="true"></div>
+          <div class="step" data-step="2">
+            <span class="step-num mono">02</span>
+            <span class="step-label">授权账号</span>
+          </div>
+          <div class="step-line" aria-hidden="true"></div>
+          <div class="step" data-step="3">
+            <span class="step-num mono">03</span>
+            <span class="step-label">自动开通</span>
+          </div>
+        </div>
+
+        <!-- Step 1: CDK Verify -->
+        <div class="step-panel" id="panel-step-1">
+          <div class="field-group">
+            <label for="cdk-input">请输入您的 CDK 兑换码</label>
+            <div class="input-row">
+              <input id="cdk-input" class="input input-lg mono cdk-code-input" type="text" placeholder="例如：GMN-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+              <button id="btn-verify-cdk" class="btn btn-primary btn-lg" type="button">验证兑换码</button>
+            </div>
+            <div class="field-hint">若该兑换码已提交过订单，验证后将自动跳转至实时进度页面。</div>
+          </div>
+
+          <div class="verified-box hidden" id="verified-box">
+            <div class="verified-head">
+              <div class="verified-title-row">
+                <span class="pill pill-ok">CDK 有效</span>
+                <strong id="v-plan-name" class="v-plan-title"></strong>
+                <span id="v-plan-badge" class="pill pill-accent hidden"></span>
+              </div>
+              <span class="v-code-chip mono" id="v-cdk-code"></span>
+            </div>
+            <p class="v-desc" id="v-plan-desc"></p>
+            <div class="v-meta-grid">
+              <div class="v-meta">
+                <span class="meta-label">存储空间</span>
+                <strong id="v-plan-storage">-</strong>
+              </div>
+              <div class="v-meta">
+                <span class="meta-label">开通地区</span>
+                <div id="v-country-wrap">
+                  <select id="v-country-select" class="input input-sm"></select>
+                  <strong id="v-country-locked" class="hidden"></strong>
+                </div>
+              </div>
+              <div class="v-meta">
+                <span class="meta-label">有效期</span>
+                <strong id="v-cdk-expires" class="tabular-nums">长期有效</strong>
+              </div>
+            </div>
+            <div class="step-actions">
+              <button id="btn-to-step-2" class="btn btn-primary btn-lg full-btn" type="button">下一步：授权 Google 账号 →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Account Auth -->
+        <div class="step-panel hidden" id="panel-step-2">
+          <div class="summary-mini">
+            <span class="summary-item"><span class="muted">当前 CDK</span><code id="s2-cdk" class="mono"></code></span>
+            <span class="summary-item"><span class="muted">套餐</span><strong id="s2-plan"></strong></span>
+            <span class="summary-item"><span class="muted">地区</span><strong id="s2-country" class="mono"></strong></span>
+            <button class="link-btn" id="btn-back-step-1" type="button">更换 CDK</button>
+          </div>
+
+          <div id="gemini-upgrade-box" class="verified-box hidden" style="margin-bottom:14px;">
+            <div class="verified-head" style="margin-bottom:8px;">
+              <div class="verified-title-row">
+                <span class="pill pill-accent">Gemini 升级套餐</span>
+                <strong id="upgrade-mode-title">选择账号绑卡方式</strong>
+              </div>
+            </div>
+            <div id="upgrade-bind-choice" class="inline-btns" style="gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <label class="check-line" style="cursor:pointer;">
+                <input type="radio" name="upgrade-card-mode" id="upgrade-mode-existing" value="existing" checked>
+                <span>账号已有卡（直接复用已绑卡，并自动记录尾号）</span>
+              </label>
+              <label class="check-line" style="cursor:pointer;">
+                <input type="radio" name="upgrade-card-mode" id="upgrade-mode-pool" value="pool">
+                <span>账号未绑卡（系统自动从卡池绑卡并升级）</span>
+              </label>
+            </div>
+            <div id="upgrade-last4-wrap" class="field-group" style="margin-bottom:0;">
+              <label for="upgrade-card-last4">账号已绑卡尾号（可选，4 位数字；留空则自动识别 Google Play 默认卡尾号）</label>
+              <input id="upgrade-card-last4" class="input input-sm mono" type="text" maxlength="4" inputmode="numeric" placeholder="例如：5508（可留空）" style="max-width:240px;">
+            </div>
+          </div>
+
+          <div id="gemini-auth-wrap">
+          <div class="auth-mode-tabs" role="tablist">
+            <button class="auth-tab active" data-auth-mode="ext" type="button" role="tab">
+              <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
+              <span>插件推送授权（推荐）</span>
+            </button>
+            <button class="auth-tab hidden" data-auth-mode="cloud" type="button" role="tab">
+              <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+              <span>云端免插件直登</span>
+            </button>
+            <button class="auth-tab" data-auth-mode="cookie" type="button" role="tab">
+              <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+              <span>手动粘贴 Cookie</span>
+            </button>
+          </div>
+
+          <!-- 模式 A：浏览器扩展弹窗推送 -->
+          <div id="auth-panel-ext" class="auth-panel">
+            <div class="ext-status-card" id="ext-card">
+              <div class="ext-status-row">
+                <div class="ext-status-copy">
+                  <strong id="ext-card-title">请打开浏览器右上角扩展推送登录态</strong>
+                  <p class="muted" id="ext-card-desc">请先在 Chrome / Edge 安装并启用配套插件，登录要充值的 Google 账号后，点击浏览器右上角扩展图标，选中账号并点击「推送选中账号」，本页将自动感知并进入就绪状态。</p>
+                </div>
+                <div class="inline-btns">
+                  <button class="btn btn-ghost btn-sm" id="btn-check-ext-slot" type="button">刷新推送状态</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 模式 C：云端免插件直登 -->
+          <div id="auth-panel-cloud" class="auth-panel hidden">
+            <div class="ext-status-card" id="cloud-auth-card">
+              <div class="ext-status-row">
+                <div class="ext-status-copy">
+                  <div class="verified-title-row" style="margin-bottom:6px;">
+                    <strong>云端免插件直登（无需安装任何插件）</strong>
+                    <span id="cloud-login-pill" class="pill pill-accent">检测节点中…</span>
+                  </div>
+                  <p class="muted" id="cloud-auth-desc">
+                    手机、平板或任意电脑浏览器均可直接使用。点击下方按钮将弹出独立云端隔离的 Google 登录窗口，<strong>需要您自行手动填写 Google 账号与密码</strong>（含 2FA / 手机确认）。密码仅直接输入至 Google 官方登录页，平台绝不记录或存储；登录完成窗口将立即继续开通订阅流程。
+                  </p>
+                </div>
+                <div class="inline-btns">
+                  <button class="btn btn-ghost btn-sm" id="btn-refresh-cloud-login" type="button">刷新状态</button>
+                </div>
+              </div>
+              <div class="step-actions" style="margin-top:12px;">
+                <button id="btn-submit-cloud-redeem" class="btn btn-primary btn-lg full-btn" type="button">立即开启云端登录并开通订阅</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 模式 B：手动粘贴 Cookie -->
+          <div id="auth-panel-cookie" class="auth-panel hidden">
+            <div class="field-group">
+              <label for="manual-email">目标 Google 账号邮箱</label>
+              <input id="manual-email" class="input" type="email" placeholder="yourname@gmail.com" autocomplete="email">
+            </div>
+            <div class="field-group">
+              <label for="manual-cookies">Google Cookie（支持 Cookie-Editor JSON 或原始 Cookie 字符串）</label>
+              <textarea id="manual-cookies" class="input textarea mono" rows="5" placeholder='粘贴 JSON 数组 [{"name":"SID","value":"..."}] 或 SID=...; HSID=...; SSID=...'></textarea>
+              <div class="field-hint">仅用于一次性创建订阅，下单后立即销毁会话，绝不保存密码。</div>
+            </div>
+            <button id="btn-push-manual-cookies" class="btn btn-secondary" type="button">校验并绑定账号会话</button>
+          </div>
+
+          <!-- 会话就绪提示 -->
+          <div class="session-ready-bar hidden" id="session-ready-bar">
+            <div class="session-ready-info">
+              <span class="pill pill-ok">账号已授权就绪</span>
+              <strong id="ready-email" class="mono"></strong>
+            </div>
+            <button id="btn-submit-redeem" class="btn btn-primary btn-lg" type="button">立即兑换并开通订阅</button>
+          </div>
+          </div>
+
+          <!-- ChatGPT Session 授权面板（仅 GPT 套餐显示） -->
+          <div id="gpt-auth-wrap" class="hidden">
+            <div class="field-group">
+              <label for="gpt-session-input">粘贴您的 ChatGPT Session JSON</label>
+              <div class="field-hint" style="margin-bottom:8px;">
+                获取步骤：在当前浏览器登录 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 后，打开
+                <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener">https://chatgpt.com/api/auth/session</a>，全选复制页面中的完整 JSON 并粘贴到下方。
+              </div>
+              <textarea id="gpt-session-input" class="input textarea mono" rows="6" placeholder='{"user":{"email":"you@example.com"},"accessToken":"eyJhbGci..."}'></textarea>
+              <div id="gpt-session-preview" class="field-hint" style="margin-top:6px;">请粘贴包含 accessToken 或 sessionToken 的完整 JSON 对象。</div>
+            </div>
+            <div class="step-actions">
+              <button id="btn-submit-gpt-redeem" class="btn btn-primary btn-lg full-btn" type="button">立即兑换并开通 ChatGPT 订阅</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3: Live Progress -->
+        <div class="step-panel hidden" id="panel-step-3">
+          <div id="live-order-box"></div>
+          <div class="step-actions between">
+            <button id="btn-refresh-order" class="btn btn-ghost" type="button">手动刷新状态</button>
+            <button id="btn-new-redeem" class="btn btn-secondary" type="button">兑换新的 CDK</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 兑换前必读说明 -->
+      <details class="card precheck-card" open>
+        <summary class="precheck-summary">
+          <div class="precheck-head">
+            <span class="pill pill-warn">兑换前必读</span>
+            <strong>充值操作说明与避坑提示</strong>
+            <span class="muted">全自动充值，如遇异常失败请联系客服处理</span>
+          </div>
+          <span class="precheck-toggle">收起 / 展开</span>
+        </summary>
+        <div class="precheck-body">
+          <div class="precheck-grid">
+            <div class="precheck-block">
+              <h4>1. 充值方式与账号要求</h4>
+              <ul class="precheck-list">
+                <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装配套浏览器插件；在浏览器打开 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 登录要充值的谷歌账号后，验证 CDK 并在第 2 步<strong>点开浏览器右上角插件，选中账号并点击「推送选中账号」</strong>自动绑定（免复制粘贴，安全便捷）。</li>
+                <li><strong>卡付带账单，会员不可覆盖</strong>：目标谷歌账号当前不能已有生效中的 Google AI（Gemini）/ Google One 会员订阅。</li>
+                <li><strong>清理旧付款卡</strong>：账号里已绑定其他付款卡可能导致无法充值，请先在谷歌账号「付款和订阅」中移除后再兑换。</li>
+                <li><strong>避免触发购买密码复验（reauth）</strong>：若账号很久未重新验证密码，或 Google Play 开启了「购买时需要身份验证」，订阅环节可能要求重新输密码导致失败。建议推送前先在当前 Chrome 重新登录/验证一次密码（保持 15 分钟内的新鲜登录态），并在 <a href="https://play.google.com/settings" target="_blank" rel="noopener">Google Play 设置</a> 中关闭「购买时验证」后再推送兑换。</li>
+                <li><strong>个别账号拒付</strong>：如遇风控拒付可重试 1–2 次；多次失败请更换谷歌账号充值。</li>
+                <li><strong>Antigravity 资格说明</strong>：不保证开通后可使用 Antigravity，Antigravity 权限由 Google 按账号资格独立判定。</li>
+              </ul>
+            </div>
+            <div class="precheck-block">
+              <h4>2. 提示「有支付资料限制兑换」处理步骤（Gemini）</h4>
+              <ol class="precheck-steps">
+                <li>浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">https://payments.google.com/</a>（登录要兑换的 Google 账号）；</li>
+                <li>点击顶部菜单的 <strong>「设置（Settings）」</strong>；</li>
+                <li>滑到页面最底部，找到并点击 <strong>「关闭付款资料（Close payments profile）」</strong>；</li>
+                <li>按提示验证密码、任选一个原因并确认关闭（如顶部有多个付款资料，请逐个关闭）；</li>
+                <li>关闭完成后，回到 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新页面，重新点开插件推送/刷新账号回到兑换页重新提交即可。</li>
+              </ol>
+            </div>
+            <div class="precheck-block">
+              <h4>3. ChatGPT 兑换操作与注意事项</h4>
+              <ul class="precheck-list">
+                <li><strong>获取 Session JSON</strong>：在浏览器登录 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 后，新开标签页访问 <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener">chatgpt.com/api/auth/session</a>，按 <code>Ctrl+A</code> 全选并 <code>Ctrl+C</code> 复制完整 JSON（须包含 <code>accessToken</code> 或 <code>sessionToken</code>）。</li>
+                <li><strong>账号状态要求</strong>：目标 ChatGPT 账号需可正常访问且当前未处于同套餐冲突订阅状态；同一账号同一套餐不要重复提交。</li>
+                <li><strong>排队与自动退回</strong>：提交后系统自动调度卡池并进入全自动结算队列，完成后刷新 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 即可生效；如遇异常或超时未完成，CDK 将按站点策略自动退回可重试。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 订单查询视图 -->
+    <section id="view-lookup" class="hidden">
+      <div class="card lookup-card">
+        <div class="section-head">
+          <h2>订单与兑换进度查询</h2>
+          <p class="muted">输入您的 CDK 兑换码或订单号（如 GM2026... / GP2026...），即可实时查看开通状态与执行日志。</p>
+        </div>
+        <div class="input-row">
+          <input id="lookup-input" class="input input-lg mono" type="text" placeholder="输入订单号或 CDK 兑换码">
+          <button id="btn-lookup" class="btn btn-primary btn-lg" type="button">立即查询</button>
+        </div>
+        <div id="lookup-result" class="lookup-result hidden"></div>
+      </div>
+    </section>
+
+    <!-- 使用教程视图 -->
+    <section id="view-guide" class="hidden">
+      <div class="card guide-card" style="margin-bottom:20px;">
+        <div class="section-head">
+          <h2>Google AI（Gemini）自助兑换与升级指南</h2>
+          <p class="muted">支持新购（Plus / Pro / Ultra）及升级（同套餐升年付 / 升级 Ultra，兼容已有卡与未绑卡），全程免密隔离。</p>
+        </div>
+        <div class="guide-grid">
+          <div class="guide-item">
+            <div class="guide-num mono">01</div>
+            <h3>验证 CDK 并确认模式</h3>
+            <p>输入购买的 Gemini CDK 并选择开通地区。若为<strong>升级套餐</strong>，第 2 步可选择「账号已有卡（复用已绑卡并自动记录尾号）」或「账号未绑卡（卡池自动绑卡）」。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">02</div>
+            <h3>安装插件一键授权登录态</h3>
+            <p>点击顶部下载并安装配套浏览器插件，登录目标 Google 账号后点开右上角插件点击「推送选中账号」即可同步（若站点开启了手动导入，也可粘贴 Cookie-Editor JSON）。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">03</div>
+            <h3>自动调度地区与卡池开通</h3>
+            <p>提交后系统自动按所选国家地区匹配出口与支付卡，全自动完成 Google Payments 资料与订阅激活，通常耗时 20–90 秒。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">04</div>
+            <h3>异常保护与锁区/3DS 处理</h3>
+            <p>若遇支付锁区或发卡行 3DS 验证，订单会实时提示并通知管理员协助处理；其他非拒付异常将自动释放 CDK，可直接重试。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card guide-card">
+        <div class="section-head">
+          <h2>ChatGPT（Plus / Pro）自助兑换指南</h2>
+          <p class="muted">无需提供 ChatGPT 密码，通过官方 Session JSON 一次性授权，系统自动调度卡池完成订阅。</p>
+        </div>
+        <div class="guide-grid">
+          <div class="guide-item">
+            <div class="guide-num mono">01</div>
+            <h3>登录 ChatGPT 官网</h3>
+            <p>在当前浏览器打开 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 并登录需要开通会员的 ChatGPT 账号，确认账号可正常使用且无冲突订阅。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">02</div>
+            <h3>复制 Session JSON</h3>
+            <p>保持登录状态，在浏览器新标签页打开 <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener">chatgpt.com/api/auth/session</a>，按 <code>Ctrl+A</code> 全选并复制页面里的完整 JSON 内容（需包含 <code>accessToken</code> 或 <code>sessionToken</code>）。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">03</div>
+            <h3>验证 GPT CDK 并粘贴提交</h3>
+            <p>在本站输入 ChatGPT 对应的 CDK 兑换码并验证通过后，进入第 2 步将完整 Session JSON 粘贴到输入框，确认预览识别出邮箱后点击「立即兑换并开通 ChatGPT 订阅」。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num mono">04</div>
+            <h3>等待自动激活与结果查询</h3>
+            <p>订单提交后会自动排队并执行扣款开通，页面每 10 秒自动刷新进度；也可随时通过订单号（<code>GP2026...</code>）或 CDK 在「进度查询」中查看。如失败或超时未完成，CDK 会自动退回。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="/assets/brand-logo.svg" alt="" width="20" height="20">
+        <span id="footer-copy">Gemini AI 自助兑换中心 · 全自动订阅开通服务</span>
+      </div>
+      <div class="footer-links">
+        <a id="support-link" class="hidden" target="_blank" rel="noopener">联系客服</a>
+        <a href="/admin">管理后台</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 云端免插件登录画布弹窗（仅交互 Google 登录页，完成后自动隐藏断开） -->
+  <div id="cloud-login-modal" class="cloud-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
+    <div class="cloud-modal">
+      <div class="cloud-modal-head">
+        <div>
+          <h3 id="cloud-modal-title" style="margin:0;font-size:16px;">Google 账号云端免插件登录（完成登录后将继续开通订阅流程）</h3>
+          <div id="cloud-login-hint" class="muted" style="font-size:12px;margin-top:4px;">请直接点击下方画面并自行输入 Google 账号与密码完成登录，平台不存储您的密码。</div>
+        </div>
+        <div class="inline-btns">
+          <span id="cloud-login-countdown" class="pill pill-warn">剩余 180s</span>
+          <button id="btn-cloud-login-refresh" class="btn btn-ghost btn-sm" type="button">刷新画面</button>
+          <button id="btn-cloud-login-hide" class="btn btn-ghost btn-sm" type="button">最小化</button>
+        </div>
+      </div>
+      <div class="cloud-canvas-wrap">
+        <canvas id="cloud-login-canvas" width="960" height="720" tabindex="0"></canvas>
+        <div id="cloud-login-loading" class="cloud-canvas-loading">正在分配云端隔离浏览器并加载 Google 登录页…</div>
+      </div>
+      <div class="cloud-modal-foot">
+        <div class="cloud-mobile-input-bar">
+          <input id="cloud-login-text-input" class="input input-sm" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="手机/平板可在此输入邮箱或密码后点「发送」">
+          <button id="btn-cloud-login-send-text" class="btn btn-primary btn-sm" type="button">发送文本</button>
+          <button id="btn-cloud-login-enter" class="btn btn-secondary btn-sm" type="button">回车 Enter</button>
+        </div>
+        <div class="muted" style="font-size:12px;">提示：电脑端点击画面聚焦后可直接键盘输入或 Ctrl/Cmd+V 粘贴；完成登录后将继续开通订阅流程。</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script src="/assets/portal.js?v=1.3.0"></script>
+</body>
+</html>

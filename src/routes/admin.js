@@ -1,0 +1,739 @@
+import express from 'express';
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseBatchCards } from '../utils/card.js';
+import { toPublicUpstreamTestResult } from '../services/upstream.js';
+import { applyUpdateBundle } from '../services/updater.js';
+
+const DEFAULT_APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+let PORTAL_VERSION = '1.1.0';
+try {
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  if (pkg?.version) PORTAL_VERSION = String(pkg.version).trim();
+} catch { /* fallback */ }
+
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+const COOKIE_NAME = 'cdk_admin_sid';
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+  }
+  return out;
+}
+
+function setAdminCookie(res, token, req, maxAgeSec = 12 * 60 * 60) {
+  const isHttps = String(req.get('x-forwarded-proto') || req.protocol || '') === 'https';
+  const parts = [
+    `${COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(3600, Number(maxAgeSec) || 12 * 60 * 60)}`
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminCookie(res) {
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegram, redeemService, appRoot = DEFAULT_APP_ROOT, onSelfRestart = null, getSelfRestart = null }) {
+  // 简单登录限流（单 IP 15 分钟内最多 20 次尝试）
+  const loginAttempts = new Map();
+  function checkLoginRateLimit(req, res, next) {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const record = loginAttempts.get(ip) || { count: 0, resetAt: now + 15 * 60 * 1000 };
+    if (record.resetAt <= now) {
+      record.count = 0;
+      record.resetAt = now + 15 * 60 * 1000;
+    }
+    record.count += 1;
+    loginAttempts.set(ip, record);
+    if (record.count > 20) {
+      return res.status(429).json({ error: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请 15 分钟后再试' });
+    }
+    return next();
+  }
+
+  function requireAdmin(req, res, next) {
+    const cookies = parseCookies(req.get('cookie'));
+    const token = cookies[COOKIE_NAME];
+    const admin = db.verifyAdminSession(token);
+    if (!admin) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
+    req.admin = admin;
+    req.adminToken = token;
+    return next();
+  }
+
+  // ---------- Auth & 2FA ----------
+  app.post('/api/admin/auth/login', checkLoginRateLimit, express.json({ limit: '16kb' }), (req, res) => {
+    const { username, password } = req.body ?? {};
+    const auth = db.authenticateAdminPassword(username, password);
+    if (!auth.ok) {
+      return res.status(401).json({ error: auth.error, message: '用户名或密码错误' });
+    }
+    if (auth.require2fa) {
+      return res.json({ ok: true, require2fa: true, tempToken: auth.tempToken });
+    }
+    const ip = req.ip || req.socket?.remoteAddress || '';
+    const ua = req.get('user-agent') || '';
+    const sess = db.createAdminSession({ ip, ua });
+    setAdminCookie(res, sess.token, req, sess.ttlSec);
+    telegram.notifyAdminLogin({ username: db.getAdminProfile().username, ip, ua, via2fa: false }).catch(() => {});
+    return res.json({ ok: true, require2fa: false, admin: db.getAdminProfile() });
+  });
+
+  app.post('/api/admin/auth/verify-2fa', checkLoginRateLimit, express.json({ limit: '8kb' }), (req, res) => {
+    const { tempToken, code } = req.body ?? {};
+    const verified = db.verifyAdmin2faLogin(tempToken, code);
+    if (!verified.ok) {
+      return res.status(401).json({
+        error: verified.error,
+        message: verified.error === 'TWO_FA_SESSION_EXPIRED' ? '2FA 会话已过期，请重新输入密码' : '动态验证码或恢复码错误'
+      });
+    }
+    const ip = req.ip || req.socket?.remoteAddress || '';
+    const ua = req.get('user-agent') || '';
+    const sess = db.createAdminSession({ ip, ua });
+    setAdminCookie(res, sess.token, req, sess.ttlSec);
+    telegram.notifyAdminLogin({ username: db.getAdminProfile().username, ip, ua, via2fa: true }).catch(() => {});
+    return res.json({ ok: true, usedBackup: verified.usedBackup, admin: db.getAdminProfile() });
+  });
+
+  app.post('/api/admin/auth/logout', (req, res) => {
+    const cookies = parseCookies(req.get('cookie'));
+    if (cookies[COOKIE_NAME]) db.revokeAdminSession(cookies[COOKIE_NAME]);
+    clearAdminCookie(res);
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/admin/auth/logout-all', requireAdmin, (_req, res) => {
+    const r = db.revokeAllAdminSessions();
+    clearAdminCookie(res);
+    return res.json({ ok: true, revokedCount: r.revokedCount, reloginRequired: true });
+  });
+
+  app.get('/api/admin/auth/me', requireAdmin, (req, res) => {
+    return res.json({ admin: req.admin });
+  });
+
+  app.post('/api/admin/auth/password', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const { oldPassword, newPassword, newUsername } = req.body ?? {};
+    const r = db.changeAdminPassword(oldPassword, newPassword, newUsername);
+    if (r.error) {
+      const msg = r.error === 'OLD_PASSWORD_WRONG' ? '原密码不正确' : '新密码长度不能少于 8 位';
+      return res.status(400).json({ error: r.error, message: msg });
+    }
+    clearAdminCookie(res);
+    return res.json(r);
+  });
+
+  app.post('/api/admin/auth/2fa/setup', requireAdmin, (_req, res) => {
+    return res.json(db.beginTotpSetup());
+  });
+
+  app.post('/api/admin/auth/2fa/confirm', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const r = db.confirmTotpSetup(req.body?.code);
+    if (r.error) {
+      return res.status(400).json({ error: r.error, message: '6 位动态验证码校验失败，请核对手机时间与密钥' });
+    }
+    db.revokeAllAdminSessions({ exceptToken: req.adminToken });
+    return res.json({ ...r, profile: db.getAdminProfile() });
+  });
+
+  app.post('/api/admin/auth/2fa/disable', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const r = db.disableTotp(req.body?.password, req.body?.code);
+    if (r.error) {
+      return res.status(400).json({
+        error: r.error,
+        message: r.error === 'INVALID_PASSWORD' ? '登录密码错误' : '动态验证码或恢复码错误'
+      });
+    }
+    db.revokeAllAdminSessions({ exceptToken: req.adminToken });
+    return res.json({ ...r, profile: db.getAdminProfile() });
+  });
+
+  app.post('/api/admin/auth/2fa/backup-codes', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const r = db.regenerateBackupCodes(req.body?.code);
+    if (r.error) return res.status(400).json({ error: r.error, message: '动态验证码错误' });
+    return res.json(r);
+  });
+
+  // ---------- Overview ----------
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    return res.json({
+      stats: db.getDashboardStats(),
+      recentOrders: db.listOrders({ limit: 10 }),
+      admin: db.getAdminProfile()
+    });
+  });
+
+  // ---------- Plans ----------
+  app.get('/api/admin/plans', requireAdmin, (_req, res) => {
+    const plans = db.listPlans({ onlyEnabled: false }).map((p) => ({
+      ...p,
+      unusedCdkCount: db.getUnusedCdkCount(p.id)
+    }));
+    return res.json({ plans });
+  });
+
+  app.post('/api/admin/plans', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.createPlan(req.body ?? {});
+    if (r.error) return res.status(400).json({ error: r.error, message: '请填写套餐名称与上游套餐 ID' });
+    return res.status(201).json(r);
+  });
+
+  app.put('/api/admin/plans/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.updatePlan(req.params.id, req.body ?? {});
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json(r);
+  });
+
+  app.delete('/api/admin/plans/:id', requireAdmin, (req, res) => {
+    const r = db.deletePlan(req.params.id);
+    if (r.error) {
+      return res.status(r.error === 'PLAN_NOT_FOUND' ? 404 : 409).json({
+        error: r.error,
+        message: r.error === 'PLAN_HAS_UNUSED_CDKS' ? '该套餐下还有未使用的 CDK，请先禁用或清理后再删除' : '套餐不存在'
+      });
+    }
+    return res.json(r);
+  });
+
+  app.post('/api/admin/plans/sync-upstream', requireAdmin, async (_req, res) => {
+    const fetched = await upstream.fetchPlans();
+    if (!fetched.ok) return res.status(502).json({ error: fetched.error, message: fetched.detail });
+    const existing = new Set(db.listPlans().map((p) => p.upstreamPlanId));
+    const added = [];
+    for (const up of fetched.plans) {
+      if (!up?.id || existing.has(up.id)) continue;
+      const created = db.createPlan({
+        name: up.label || up.id,
+        upstreamPlanId: up.id,
+        storage: up.storage || '',
+        displayPrice: up.referencePrice || (up.billingPeriod === 'annual' ? '年付订阅' : '月付订阅'),
+        description: `从上游自动同步 (${up.productId || up.id})`,
+        defaultCountry: up.referenceMarket || 'JP'
+      });
+      if (created.plan) added.push(created.plan);
+    }
+    return res.json({ ok: true, upstreamPlans: fetched.plans, added });
+  });
+
+  // ---------- Countries ----------
+  app.get('/api/admin/countries', requireAdmin, (_req, res) => {
+    const countries = db.listCountries({ onlyEnabled: false });
+    const cards = db.listCards({ status: 'active' });
+    const enriched = countries.map((c) => {
+      const matchingCards = cards.filter((card) => card.country === c.code || card.country === 'ANY');
+      const remainingUses = matchingCards.reduce((sum, item) => sum + item.remaining, 0);
+      return { ...c, availableCards: matchingCards.length, remainingUses };
+    });
+    return res.json({ countries: enriched });
+  });
+
+  app.post('/api/admin/countries', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.upsertCountry(req.body ?? {});
+    if (r.error) return res.status(400).json({ error: r.error, message: '请填写合法的两位国家代码（如 JP）与国家名称' });
+    return res.status(201).json(r);
+  });
+
+  app.put('/api/admin/countries/:code', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.upsertCountry({ ...req.body, code: req.params.code });
+    if (r.error) return res.status(400).json({ error: r.error });
+    return res.json(r);
+  });
+
+  app.delete('/api/admin/countries/:code', requireAdmin, (req, res) => {
+    const r = db.deleteCountry(req.params.code);
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json(r);
+  });
+
+  // ---------- Card Pool ----------
+  app.get('/api/admin/cards', requireAdmin, (req, res) => {
+    const cards = db.listCards({
+      status: String(req.query.status || ''),
+      country: String(req.query.country || ''),
+      groupTag: String(req.query.groupTag || ''),
+      q: String(req.query.q || '')
+    });
+    return res.json({ cards, stats: db.getCardStats() });
+  });
+
+  app.post('/api/admin/cards', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.addCard(req.body ?? {});
+    if (r.error) return res.status(400).json({ error: r.error, message: (r.details || []).join('；') || r.error });
+    return res.status(201).json({ card: r.card, stats: db.getCardStats() });
+  });
+
+  app.post('/api/admin/cards/batch', requireAdmin, express.json({ limit: '1mb' }), (req, res) => {
+    const { text, defaults } = req.body ?? {};
+    const parsed = parseBatchCards(text, defaults || {});
+    if (!parsed.items.length && parsed.errors.length) {
+      return res.status(400).json({
+        error: 'BATCH_PARSE_FAILED',
+        message: `未能解析出有效卡密（共 ${parsed.errors.length} 行格式有误）`,
+        parseErrors: parsed.errors
+      });
+    }
+    const { added, skipped } = db.batchAddCards(parsed.items);
+    return res.status(201).json({
+      ok: true,
+      addedCount: added.length,
+      skippedCount: skipped.length,
+      parseErrorCount: parsed.errors.length,
+      added,
+      skipped,
+      parseErrors: parsed.errors,
+      stats: db.getCardStats()
+    });
+  });
+
+  app.patch('/api/admin/cards/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.updateCard(req.params.id, req.body ?? {});
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json({ card: r.card, stats: db.getCardStats() });
+  });
+
+  app.delete('/api/admin/cards/:id', requireAdmin, (req, res) => {
+    const r = db.deleteCard(req.params.id);
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json({ ok: true, stats: db.getCardStats() });
+  });
+
+  // ---------- CDKs ----------
+  app.get('/api/admin/cdks', requireAdmin, (req, res) => {
+    const cdks = db.listCdks({
+      status: String(req.query.status || ''),
+      planId: String(req.query.planId || ''),
+      q: String(req.query.q || ''),
+      limit: Number(req.query.limit || 300)
+    });
+    return res.json({ cdks });
+  });
+
+  app.post('/api/admin/cdks/generate', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.generateCdks({
+      count: req.body?.count,
+      planId: req.body?.planId,
+      prefix: req.body?.prefix,
+      countryOverride: req.body?.countryOverride,
+      batchNote: req.body?.batchNote,
+      expiresAt: req.body?.expiresAt || null,
+      createdBy: req.admin.username
+    });
+    if (r.error) return res.status(400).json({ error: r.error, message: '请选择有效的订阅套餐' });
+    return res.status(201).json(r);
+  });
+
+  app.patch('/api/admin/cdks/:id', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const r = db.updateCdk(req.params.id, req.body ?? {});
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json(r);
+  });
+
+  app.delete('/api/admin/cdks/:id', requireAdmin, (req, res) => {
+    const r = db.deleteCdk(req.params.id);
+    if (r.error) return res.status(404).json({ error: r.error });
+    return res.json(r);
+  });
+
+  app.post('/api/admin/cdks/batch-action', requireAdmin, express.json({ limit: '64kb' }), (req, res) => {
+    const { action, ids } = req.body ?? {};
+    const list = Array.isArray(ids) ? ids : [];
+    let affected = 0;
+    for (const id of list) {
+      if (action === 'delete') {
+        if (db.deleteCdk(id).ok) affected += 1;
+      } else if (action === 'disable') {
+        if (!db.updateCdk(id, { status: 'disabled' }).error) affected += 1;
+      } else if (action === 'release') {
+        if (!db.updateCdk(id, { status: 'unused' }).error) affected += 1;
+      }
+    }
+    return res.json({ ok: true, affected });
+  });
+
+  // ---------- Orders ----------
+  function sanitizeAdminOrder(order) {
+    if (!order || typeof order !== 'object') return order;
+    const { upstreamOrderToken: _t, upstreamSessionToken: _st, ...safe } = order;
+    return safe;
+  }
+
+  app.get('/api/admin/orders', requireAdmin, (req, res) => {
+    const orders = db.listOrders({
+      status: String(req.query.status || ''),
+      country: String(req.query.country || ''),
+      q: String(req.query.q || ''),
+      limit: Number(req.query.limit || 200)
+    }).map(sanitizeAdminOrder);
+    return res.json({ orders });
+  });
+
+  app.get('/api/admin/orders/:id', requireAdmin, (req, res) => {
+    const order = db.getOrder(req.params.id);
+    if (!order) return res.status(404).json({ error: 'ORDER_NOT_FOUND' });
+    return res.json({ order: sanitizeAdminOrder(order) });
+  });
+
+  app.post('/api/admin/orders/:id/sync', requireAdmin, async (req, res) => {
+    const r = await redeemService.syncOrderStatus(req.params.id);
+    if (r.error) return res.status(r.error === 'ORDER_NOT_FOUND' ? 404 : 502).json(r);
+    return res.json({ ok: true, order: sanitizeAdminOrder(r.order) });
+  });
+
+  app.get('/api/admin/orders/:id/3ds', requireAdmin, async (req, res) => {
+    const r = await redeemService.getOrderThreeDs(req.params.id);
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: sanitizeAdminOrder(r.order),
+      upstreamStatus: r.upstreamStatus,
+      threeDs: r.threeDs
+    });
+  });
+
+  app.get('/api/admin/orders/:id/3ds/screenshot', requireAdmin, async (req, res) => {
+    const r = await redeemService.getOrderThreeDsScreenshot(req.params.id);
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    if (String(req.query.format || '').toLowerCase() === 'base64') {
+      return res.json({
+        ok: true,
+        mimeType: r.mimeType,
+        screenshotVersion: r.screenshotVersion,
+        dataUrl: r.dataUrl
+      });
+    }
+    const raw = String(r.dataUrl || '');
+    const m = raw.match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) {
+      return res.status(502).json({ ok: false, error: 'INVALID_SCREENSHOT_DATA', message: '上游返回的截图格式无效' });
+    }
+    res.setHeader('Content-Type', m[1] || 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(Buffer.from(m[2], 'base64'));
+  });
+
+  app.post('/api/admin/orders/:id/3ds/action', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
+    const r = await redeemService.submitOrderThreeDsAction(req.params.id, req.body ?? {}, {
+      adminUsername: req.admin?.username || 'admin'
+    });
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: sanitizeAdminOrder(r.order),
+      action: r.action,
+      threeDs: r.threeDs
+    });
+  });
+
+  app.get('/api/admin/orders/:id/region-confirm', requireAdmin, async (req, res) => {
+    const r = await redeemService.getOrderRegionConfirm(req.params.id);
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: sanitizeAdminOrder(r.order),
+      upstreamStatus: r.upstreamStatus,
+      lockedRegion: r.lockedRegion,
+      regionConfirm: r.regionConfirm
+    });
+  });
+
+  app.post('/api/admin/orders/:id/region-confirm', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
+    const r = await redeemService.submitOrderRegionConfirm(req.params.id, req.body ?? {}, {
+      adminUsername: req.admin?.username || 'admin'
+    });
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: sanitizeAdminOrder(r.order),
+      action: r.action,
+      lockedRegion: r.lockedRegion,
+      regionConfirm: r.regionConfirm
+    });
+  });
+
+  app.post('/api/admin/orders/:id/cancel', requireAdmin, async (req, res) => {
+    const r = await redeemService.cancelOrder(req.params.id);
+    if (r.error) return res.status(404).json(r);
+    return res.json({ ok: true, order: sanitizeAdminOrder(r.order) });
+  });
+
+  app.post('/api/admin/orders/:id/refund-cdk', requireAdmin, (req, res) => {
+    const order = db.getOrder(req.params.id);
+    if (!order) return res.status(404).json({ error: 'ORDER_NOT_FOUND' });
+    const released = db.releaseCdk(order.cdkId);
+    const updated = db.updateOrder(order.id, (o) => {
+      o.cdkRefunded = released;
+      o.events.push({ at: new Date().toISOString(), stage: 'ADMIN', detail: `管理员 ${req.admin.username} 手动释放 CDK` });
+    });
+    return res.json({ ok: true, released, order: sanitizeAdminOrder(updated) });
+  });
+
+  app.patch('/api/admin/orders/:id/bound-card', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const order = db.getOrder(req.params.id);
+    if (!order) return res.status(404).json({ error: 'ORDER_NOT_FOUND' });
+    const rawLast4 = String(req.body?.boundCardLast4 ?? '').trim();
+    if (rawLast4 && !/^\d{4}$/.test(rawLast4)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_CARD_LAST4', message: '卡尾号必须为 4 位数字' });
+    }
+    const note = typeof req.body?.adminCardNote === 'string' ? req.body.adminCardNote.trim().slice(0, 200) : undefined;
+    const updated = db.updateOrder(order.id, (o) => {
+      if (rawLast4) {
+        o.boundCardLast4 = rawLast4;
+        if (o.useExistingCard) o.cardMasked = `已有卡 •••• ${rawLast4}`;
+      }
+      if (note !== undefined) o.adminCardNote = note;
+      o.events.push({
+        at: new Date().toISOString(),
+        stage: 'ADMIN',
+        detail: `管理员 ${req.admin.username} 更新绑定卡尾号记录${rawLast4 ? ` (${rawLast4})` : ''}${note ? ` · ${note}` : ''}`
+      });
+    });
+    return res.json({ ok: true, order: sanitizeAdminOrder(updated) });
+  });
+
+  app.delete('/api/admin/orders/:id', requireAdmin, (req, res) => {
+    const r = db.deleteOrder(req.params.id);
+    if (r.error) return res.status(404).json(r);
+    return res.json(r);
+  });
+
+  // ---------- Settings, Upstream Test & TG ----------
+  app.get('/api/admin/settings', requireAdmin, (_req, res) => {
+    return res.json({ settings: db.getSanitizedSettings() });
+  });
+
+  app.put('/api/admin/settings', requireAdmin, express.json({ limit: '32kb' }), (req, res) => {
+    try {
+      const settings = db.updateSettings(req.body ?? {});
+      return res.json({ settings });
+    } catch (err) {
+      if (err?.status === 400) {
+        return res.status(400).json({ ok: false, error: err.code || 'UPSTREAM_URL_BLOCKED', message: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/admin/update-check', requireAdmin, async (_req, res) => {
+    const raw = db.getRawSettings();
+    const baseUrl = String(raw.upstreamUrl || '').trim().replace(/\/+$/, '');
+    if (!baseUrl) {
+      return res.json({
+        ok: true,
+        currentVersion: PORTAL_VERSION,
+        latestVersion: PORTAL_VERSION,
+        hasUpdate: false,
+        note: '尚未配置上游主站地址'
+      });
+    }
+    try {
+      const resp = await fetch(`${baseUrl}/api/public/cdk-portal/version`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000)
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.version) {
+        return res.status(502).json({
+          ok: false,
+          error: 'UPDATE_CHECK_FAILED',
+          currentVersion: PORTAL_VERSION,
+          message: `无法从官网获取版本信息（HTTP ${resp.status}）`
+        });
+      }
+      const latestVersion = String(data.version).replace(/^v/i, '');
+      const hasUpdate = compareSemver(latestVersion, PORTAL_VERSION) > 0;
+      return res.json({
+        ok: true,
+        currentVersion: PORTAL_VERSION,
+        latestVersion,
+        hasUpdate,
+        title: data.title || `CDK 兑换站 v${latestVersion}`,
+        publishedAt: data.publishedAt || null,
+        changelog: data.changelog || '',
+        downloadNote: data.downloadNote || '',
+        portalUrl: data.portalUrl || `${baseUrl}/app`,
+        siteName: data.siteName || '',
+        canSelfUpdate: Boolean(raw.upstreamApiKey)
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: 'UPDATE_CHECK_FAILED',
+        currentVersion: PORTAL_VERSION,
+        message: `检测更新超时或网络异常：${String(err?.message || err)}`
+      });
+    }
+  });
+
+  let updateInProgress = false;
+  app.post('/api/admin/update-apply', requireAdmin, express.json({ limit: '8kb' }), async (_req, res) => {
+    if (updateInProgress) {
+      return res.status(409).json({ ok: false, error: 'UPDATE_IN_PROGRESS', message: '正在执行在线更新，请勿重复点击' });
+    }
+    const raw = db.getRawSettings();
+    if (!raw.upstreamUrl || !raw.upstreamApiKey) {
+      return res.status(400).json({
+        ok: false,
+        error: 'UPSTREAM_KEY_REQUIRED',
+        message: '请先在「系统与 2FA」中配置上游主站地址与 API Key 后再使用一键更新'
+      });
+    }
+    updateInProgress = true;
+    try {
+      const fetched = await upstream.fetchUpdateBundle();
+      if (!fetched.ok) {
+        const status = fetched.status === 403 ? 403 : (fetched.status === 401 ? 401 : 502);
+        return res.status(status).json({
+          ok: false,
+          error: fetched.error || 'UPDATE_DOWNLOAD_FAILED',
+          message: fetched.message || fetched.detail || '从主站拉取更新包失败'
+        });
+      }
+      const applied = applyUpdateBundle({
+        appRoot,
+        dataDir: db.dataDir,
+        bundle: fetched.bundle,
+        currentVersion: PORTAL_VERSION
+      });
+      if (!applied.ok) {
+        return res.status(applied.status || 500).json(applied);
+      }
+      const restartFn = typeof getSelfRestart === 'function' ? getSelfRestart() : onSelfRestart;
+      const willRestart = typeof restartFn === 'function';
+      if (willRestart) {
+        setTimeout(() => {
+          try { restartFn(); } catch { process.exit(0); }
+        }, 800).unref?.();
+      }
+      return res.json({
+        ok: true,
+        ...applied,
+        restarting: willRestart,
+        message: willRestart
+          ? `已成功更新至 v${applied.toVersion}（共 ${applied.fileCount} 个文件），服务正在自动重启...`
+          : `已成功更新至 v${applied.toVersion}（共 ${applied.fileCount} 个文件）`
+      });
+    } finally {
+      updateInProgress = false;
+    }
+  });
+
+  app.post('/api/admin/settings/test-upstream', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
+    const override = {};
+    if (typeof req.body?.upstreamUrl === 'string' && req.body.upstreamUrl.trim()) {
+      override.upstreamUrl = req.body.upstreamUrl.trim();
+    } else if (req.body?.upstreamUrl != null && req.body.upstreamUrl !== '') {
+      return res.status(400).json({ ok: false, error: 'UPSTREAM_URL_INVALID', message: '上游地址格式无效' });
+    }
+    const suppliedKey = req.body?.upstreamApiKey;
+    if (typeof suppliedKey === 'string' && suppliedKey.trim() && !suppliedKey.includes('••••')) {
+      override.upstreamApiKey = suppliedKey.trim();
+    }
+    const result = await upstream.testConnection(override);
+    const body = toPublicUpstreamTestResult(result);
+    if (!body.ok) {
+      const status = body.error === 'UPSTREAM_URL_BLOCKED' || body.error === 'UPSTREAM_URL_INVALID' ? 400 : 502;
+      return res.status(status).json(body);
+    }
+    return res.json(body);
+  });
+
+  app.post('/api/admin/settings/test-gpt-upstream', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
+    if (!gptUpstream) {
+      return res.status(500).json({ ok: false, error: 'GPT_UPSTREAM_NOT_READY', message: 'GPT 上游客户端未初始化' });
+    }
+    const override = {};
+    if (typeof req.body?.gptUpstreamUrl === 'string' && req.body.gptUpstreamUrl.trim()) {
+      override.gptUpstreamUrl = req.body.gptUpstreamUrl.trim();
+    }
+    const suppliedKey = req.body?.gptCardKey;
+    if (typeof suppliedKey === 'string' && suppliedKey.trim() && !suppliedKey.includes('••••')) {
+      override.gptCardKey = suppliedKey.trim();
+    }
+    const result = await gptUpstream.inspectCard(override);
+    if (!result.ok) {
+      const status = result.error === 'UPSTREAM_URL_BLOCKED' || result.error === 'UPSTREAM_URL_INVALID' || result.error === 'GPT_CARD_KEY_MISSING'
+        ? 400
+        : 502;
+      return res.status(status).json({
+        ok: false,
+        error: result.error,
+        message: result.detail || result.error
+      });
+    }
+    return res.json({ ok: true, card: result.card });
+  });
+
+  app.post('/api/admin/settings/test-tg', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
+    const raw = db.getRawSettings();
+    const botToken = (req.body?.tgBotToken && !String(req.body.tgBotToken).includes('••••'))
+      ? String(req.body.tgBotToken).trim()
+      : raw.tgBotToken;
+    const chatId = req.body?.tgChatId !== undefined ? String(req.body.tgChatId).trim() : raw.tgChatId;
+    const threadId = req.body?.tgThreadId !== undefined ? String(req.body.tgThreadId).trim() : raw.tgThreadId;
+    const apiBase = req.body?.tgApiBase ? String(req.body.tgApiBase).trim() : raw.tgApiBase;
+    const result = await telegram.sendRaw({
+      botToken,
+      chatId,
+      threadId,
+      apiBase,
+      event: 'test',
+      text: `<b>[${raw.siteName}]</b>\n🔔 Telegram 机器人通知测试成功！\n时间：<code>${new Date().toLocaleString('zh-CN', { hour12: false })}</code>`
+    });
+    if (!result.ok && !result.results) {
+      return res.status(400).json({
+        ok: false,
+        error: result.error || 'TG_SEND_FAILED',
+        message: result.message || 'Telegram 发送失败'
+      });
+    }
+    if (!result.ok) {
+      return res.status(502).json({
+        ok: false,
+        error: 'TG_SEND_FAILED',
+        results: (result.results || []).map((item) => ({
+          target: String(item.target || '').slice(0, 64),
+          ok: false,
+          error: String(item.error || '发送失败').slice(0, 180)
+        }))
+      });
+    }
+    return res.json({
+      ok: true,
+      results: (result.results || []).map((item) => ({
+        target: String(item.target || '').slice(0, 64),
+        ok: true,
+        error: null
+      }))
+    });
+  });
+
+  app.get('/api/admin/tg-logs', requireAdmin, (_req, res) => {
+    return res.json({ logs: db.listTgLogs(50) });
+  });
+}

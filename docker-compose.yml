@@ -1,0 +1,20 @@
+services:
+  cdk-portal:
+    build: .
+    image: gemini-cdk-portal:latest
+    container_name: gemini-cdk-portal
+    restart: unless-stopped
+    init: true
+    ports:
+      - "3800:3800"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      # 让容器可通过 http://host.docker.internal:8900 访问宿主机上的上游 API
+      - "host.docker.internal:host-gateway"
