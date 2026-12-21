@@ -9,9 +9,9 @@ const FAKE_EMAIL_DOMAINS = new Set([
   'yopmail.com', 'tempmail.com', 'trashmail.com', 'sharklasers.com'
 ]);
 
-const MAX_EMAIL_FAILURES = Math.max(2, Number(process.env.MAX_EMAIL_FAILURES || 5) || 5);
-const MAX_CDK_AUTO_REFUNDS = Math.max(1, Number(process.env.MAX_CDK_AUTO_REFUNDS || 3) || 3);
-const CDK_RETRY_COOLDOWN_MS = Math.max(0, Number(process.env.CDK_RETRY_COOLDOWN_MS ?? 15000) || 0);
+const DEFAULT_MAX_EMAIL_FAILURES = 5;
+const DEFAULT_MAX_CDK_AUTO_REFUNDS = 3;
+const DEFAULT_CDK_RETRY_COOLDOWN_MS = 15000;
 
 export function maskCdkCode(code) {
   const s = String(code || '').trim().toUpperCase();
@@ -514,12 +514,19 @@ export class RedeemService {
     ));
   }
 
+  _getMaxEmailFailures() {
+    const raw = Number(this.db.getRawSettings().maxEmailFailures);
+    return Number.isFinite(raw) ? Math.min(100, Math.max(2, Math.round(raw))) : DEFAULT_MAX_EMAIL_FAILURES;
+  }
+
+  _getMaxCdkAutoRefunds() {
+    const raw = Number(this.db.getRawSettings().maxCdkAutoRefunds);
+    return Number.isFinite(raw) ? Math.min(50, Math.max(1, Math.round(raw))) : DEFAULT_MAX_CDK_AUTO_REFUNDS;
+  }
+
   _getCdkRetryCooldownMs() {
-    if (process.env.CDK_RETRY_COOLDOWN_MS !== undefined) {
-      const n = Number(process.env.CDK_RETRY_COOLDOWN_MS);
-      return Number.isFinite(n) && n >= 0 ? n : 15000;
-    }
-    return CDK_RETRY_COOLDOWN_MS;
+    const raw = Number(this.db.getRawSettings().cdkRetryCooldownMs);
+    return Number.isFinite(raw) && raw >= 0 ? Math.min(600000, Math.round(raw)) : DEFAULT_CDK_RETRY_COOLDOWN_MS;
   }
 
   _checkCdkCooldown(cdkCode) {
@@ -591,11 +598,12 @@ export class RedeemService {
     if (!isPlausibleAccountEmail(finalEmail)) {
       return { ok: false, error: 'INVALID_EMAIL', message: '请输入真实有效的 Google 账号邮箱（拒绝临时邮箱或伪造格式）' };
     }
-    if (this._countEmailFailures(finalEmail) >= MAX_EMAIL_FAILURES) {
+    const maxEmailFailures = this._getMaxEmailFailures();
+    if (this._countEmailFailures(finalEmail) >= maxEmailFailures) {
       return {
         ok: false,
         error: 'EMAIL_FAIL_LIMIT_REACHED',
-        message: `该账号（${finalEmail}）已累计失败 ${MAX_EMAIL_FAILURES} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
+        message: `该账号（${finalEmail}）已累计失败 ${maxEmailFailures} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
       };
     }
 
@@ -727,12 +735,13 @@ export class RedeemService {
           message: `该账号（${slot.email}）已有正在处理中的订单，请等待当前订单完成后再提交`
         };
       }
-      if (slot.email && this._countEmailFailures(slot.email) >= MAX_EMAIL_FAILURES) {
+      const maxEmailFailures = this._getMaxEmailFailures();
+      if (slot.email && this._countEmailFailures(slot.email) >= maxEmailFailures) {
         slot.submitting = false;
         return {
           ok: false,
           error: 'EMAIL_FAIL_LIMIT_REACHED',
-          message: `该账号（${slot.email}）已累计失败 ${MAX_EMAIL_FAILURES} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
+          message: `该账号（${slot.email}）已累计失败 ${maxEmailFailures} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
         };
       }
 
@@ -894,7 +903,7 @@ export class RedeemService {
           });
         }
         let cdkRefunded = false;
-        const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < MAX_CDK_AUTO_REFUNDS;
+        const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < this._getMaxCdkAutoRefunds();
         if (canAutoRefund) {
           cdkRefunded = this.db.releaseCdk(cdk.id);
         }
@@ -1186,11 +1195,12 @@ export class RedeemService {
         message: `该账号（${email}）已有正在处理中的订单，请等待当前订单完成后再提交`
       };
     }
-    if (email && this._countEmailFailures(email) >= MAX_EMAIL_FAILURES) {
+    const maxEmailFailures = this._getMaxEmailFailures();
+    if (email && this._countEmailFailures(email) >= maxEmailFailures) {
       return {
         ok: false,
         error: 'EMAIL_FAIL_LIMIT_REACHED',
-        message: `该账号（${email}）已累计失败 ${MAX_EMAIL_FAILURES} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
+        message: `该账号（${email}）已累计失败 ${maxEmailFailures} 次，已暂停提交以防异常刷单，请更换正常账号或联系客服`
       };
     }
 
@@ -1286,7 +1296,7 @@ export class RedeemService {
         errorNote: created.detail || created.error
       });
       let cdkRefunded = false;
-      const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < MAX_CDK_AUTO_REFUNDS;
+      const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < this._getMaxCdkAutoRefunds();
       if (canAutoRefund) {
         cdkRefunded = this.db.releaseCdk(cdk.id);
       }
@@ -1521,7 +1531,7 @@ export class RedeemService {
 
     let cdkRefunded = false;
     const canAutoRefund = classified.state === 'CANCELLED'
-      || (settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(order.cdkId) < MAX_CDK_AUTO_REFUNDS);
+      || (settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(order.cdkId) < this._getMaxCdkAutoRefunds());
     if (canAutoRefund) {
       cdkRefunded = this.db.releaseCdk(order.cdkId);
     }

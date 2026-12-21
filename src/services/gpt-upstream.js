@@ -1,6 +1,6 @@
-import { inspectGptUpstreamUrl, loopbackAllowed } from '../utils/safe-url.js';
+import { allowedGptUpstreamOrigins, inspectGptUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
 
-const DEFAULT_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
+const DEFAULT_GPT_UPSTREAM_URL = '';
 
 const GPT_ERROR_MESSAGES = {
   card_not_found: 'GPT 上游卡密不存在，请检查后台「GPT 卡密」配置',
@@ -70,7 +70,21 @@ export class GptUpstreamClient {
   _target(override = {}) {
     const s = this.db.getRawSettings();
     const rawUrl = String(override.gptUpstreamUrl || s.gptUpstreamUrl || DEFAULT_GPT_UPSTREAM_URL).trim();
-    const checked = inspectGptUpstreamUrl(rawUrl, { allowLoopback: loopbackAllowed() });
+    const allowLoopback = override.allowLoopbackUpstream !== undefined
+      ? Boolean(override.allowLoopbackUpstream)
+      : loopbackAllowed(s);
+    const allowlist = override.gptUpstreamHostAllowlist !== undefined
+      ? override.gptUpstreamHostAllowlist
+      : (s.gptUpstreamHostAllowlist || []);
+    const allowedOrigins = allowedGptUpstreamOrigins(allowlist);
+    if (!rawUrl) {
+      return {
+        ok: false,
+        error: 'GPT_UPSTREAM_NOT_CONFIGURED',
+        detail: '尚未配置 GPT 上游服务地址，请先在管理后台「环境与 2FA」页面填写'
+      };
+    }
+    const checked = inspectGptUpstreamUrl(rawUrl, { allowLoopback, allowedOrigins });
     if (!checked.ok) {
       return {
         ok: false,
@@ -78,11 +92,20 @@ export class GptUpstreamClient {
         detail: checked.message
       };
     }
-    const cardKey = String(override.gptCardKey || s.gptCardKey || '').trim();
+    const explicitKey = Object.prototype.hasOwnProperty.call(override, 'gptCardKey');
+    const saved = inspectGptUpstreamUrl(String(s.gptUpstreamUrl || '').trim(), { allowLoopback, allowedOrigins });
+    let cardKey = '';
+    if (explicitKey) {
+      cardKey = String(override.gptCardKey || '').trim();
+    } else if (saved.ok && saved.origin === checked.origin) {
+      cardKey = String(s.gptCardKey || '').trim();
+    }
     return {
       ok: true,
       baseUrl: checked.origin,
-      cardKey
+      cardKey,
+      allowLoopback,
+      allowedOrigins
     };
   }
 
@@ -96,50 +119,47 @@ export class GptUpstreamClient {
         ok: false,
         status: 400,
         error: 'GPT_CARD_KEY_MISSING',
-        detail: '尚未配置 GPT 上游卡密（X-Card-Key），请先在管理后台「系统设置」填写'
+        detail: '尚未配置 GPT 上游卡密（X-Card-Key），请先在管理后台「环境与 2FA」页面填写'
       };
     }
 
-    const url = `${target.baseUrl}${pathname}`;
     const headers = { Accept: 'application/json' };
     if (target.cardKey) headers['X-Card-Key'] = target.cardKey;
     if (body !== null) headers['Content-Type'] = 'application/json';
 
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const resp = await fetch(url, {
-        method,
-        headers,
-        body: body !== null ? JSON.stringify(body) : undefined,
-        redirect: 'error',
-        signal: ctrl.signal
-      });
-      const text = await resp.text();
-      let data = null;
-      try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text.slice(0, 500) }; }
-      if (!resp.ok || (data && data.ok === false)) {
-        const code = String(data?.code || data?.error || `HTTP_${resp.status}`).trim();
-        return {
-          ok: false,
-          status: resp.status,
-          error: code,
-          detail: gptErrorDetail(data, `GPT 上游接口返回 ${resp.status}`),
-          data
-        };
-      }
-      return { ok: true, status: resp.status, data };
-    } catch (err) {
-      const isTimeout = err?.name === 'AbortError';
+    const res = await safeUpstreamRequest(target.baseUrl, pathname, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : null,
+      timeoutMs,
+      allowLoopback: target.allowLoopback,
+      allowedOrigins: target.allowedOrigins
+    });
+    if (!res.ok && res.text == null) {
+      const isTimeout = String(res.message || '').includes('超时');
       return {
         ok: false,
-        status: 0,
-        error: isTimeout ? 'GPT_UPSTREAM_TIMEOUT' : 'GPT_UPSTREAM_UNREACHABLE',
-        detail: isTimeout ? '连接 GPT 上游超时' : `无法连接 GPT 上游服务: ${err?.message || '网络异常'}`
+        status: res.status || 0,
+        error: res.error && res.error !== 'UPSTREAM_UNREACHABLE'
+          ? res.error
+          : (isTimeout ? 'GPT_UPSTREAM_TIMEOUT' : 'GPT_UPSTREAM_UNREACHABLE'),
+        detail: isTimeout ? '连接 GPT 上游超时' : (res.message || '无法连接 GPT 上游服务')
       };
-    } finally {
-      clearTimeout(timer);
     }
+    const text = res.text || '';
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text.slice(0, 500) }; }
+    if (!res.ok || (data && data.ok === false)) {
+      const code = String(data?.code || data?.error || `HTTP_${res.status}`).trim();
+      return {
+        ok: false,
+        status: res.status,
+        error: code,
+        detail: gptErrorDetail(data, `GPT 上游接口返回 ${res.status}`),
+        data
+      };
+    }
+    return { ok: true, status: res.status, data };
   }
 
   async inspectCard(override = {}) {

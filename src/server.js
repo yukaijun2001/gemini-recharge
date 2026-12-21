@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PortalDb } from './store/db.js';
+import { PortalDb, resolveExpressTrustProxy } from './store/db.js';
 import { TelegramNotifier } from './services/telegram.js';
 import { UpstreamClient } from './services/upstream.js';
 import { GptUpstreamClient } from './services/gpt-upstream.js';
@@ -15,15 +15,6 @@ import { mountAdminRoutes } from './routes/admin.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const publicDir = path.join(rootDir, 'public');
-
-function resolveTrustProxy() {
-  const raw = String(process.env.TRUST_PROXY || '').trim();
-  if (!raw) return 'loopback, linklocal, uniquelocal';
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  if (/^\d+$/.test(raw)) return Number(raw);
-  return raw;
-}
 
 export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = null } = {}) {
   const resolvedDataDir = dataDir
@@ -40,7 +31,11 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
   let restartHandler = typeof onSelfRestart === 'function' ? onSelfRestart : null;
 
   const app = express();
-  app.set('trust proxy', resolveTrustProxy());
+  const applyRuntimeSettings = () => {
+    const raw = db.getRawSettings();
+    app.set('trust proxy', resolveExpressTrustProxy(raw.trustProxy));
+  };
+  applyRuntimeSettings();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
@@ -65,6 +60,7 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
   } catch { /* ignore */ }
   const sendPortalHeartbeat = () => {
     const raw = db.getRawSettings();
+    if (raw.portalHeartbeatEnabled === false) return;
     if (!raw.upstreamApiKey || !raw.upstreamUrl) return;
     const stats = db.getDashboardStats();
     upstream.sendHeartbeat({
@@ -82,12 +78,10 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
       }
     }).catch(() => {});
   };
-  if (process.env.DISABLE_PORTAL_HEARTBEAT !== '1') {
-    const firstHb = setTimeout(sendPortalHeartbeat, 5000);
-    firstHb.unref?.();
-    const hbInterval = setInterval(sendPortalHeartbeat, 5 * 60 * 1000);
-    hbInterval.unref?.();
-  }
+  const firstHb = setTimeout(sendPortalHeartbeat, 5000);
+  firstHb.unref?.();
+  const hbInterval = setInterval(sendPortalHeartbeat, 5 * 60 * 1000);
+  hbInterval.unref?.();
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -106,6 +100,18 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
     }
   }));
 
+  const getRuntimeInfo = () => ({
+    host: process.env.HOST || '0.0.0.0',
+    port: Number(process.env.PORT || 10007),
+    tz: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    dataDir: resolvedDataDir,
+    configStorage: path.join(resolvedDataDir, 'portal-db.json'),
+    masterKeySource: String(process.env.MASTER_KEY || '').trim()
+      ? 'MASTER_KEY 启动环境变量'
+      : `自动持久化 (${path.join(resolvedDataDir, '.master.key')})`,
+    nodeVersion: process.version
+  });
+
   mountPublicRoutes({ app, db, redeemService });
   mountAdminRoutes({
     app,
@@ -115,7 +121,9 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
     telegram,
     redeemService,
     appRoot,
-    getSelfRestart: () => restartHandler
+    getSelfRestart: () => restartHandler,
+    onSettingsUpdated: applyRuntimeSettings,
+    getRuntimeInfo
   });
 
   // 前台页面（兼容 / 与 /gemini，参考 ai20x.pro/gemini）
@@ -150,15 +158,19 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const host = process.env.HOST || '0.0.0.0';
-  const port = Number(process.env.PORT || 3800);
+  const port = Number(process.env.PORT || 10007);
   const app = createPortalApp();
   const boot = app.portal.db.getBootstrapAdmin();
   if (boot) {
     console.log('============================================================');
     console.log('[INIT] 首次启动已创建默认管理员账号：');
     console.log(`       用户名: ${boot.username}`);
-    console.log(`       密  码: ${boot.password}`);
     console.log('       请尽快登录 /admin 修改密码并开启 2FA 双因素认证！');
+    console.log('============================================================');
+  } else if (!app.portal.db.isInitialized()) {
+    console.log('============================================================');
+    console.log('[INIT] 系统尚未初始化管理员与业务环境：');
+    console.log(`       请直接用浏览器访问 http://${host}:${port}/admin 完成前端初始化向导。`);
     console.log('============================================================');
   }
   const server = app.listen(port, host, () => {

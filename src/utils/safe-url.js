@@ -1,7 +1,7 @@
 /**
  * 出站上游地址校验。
  * 只允许受控 HTTPS 源；拒绝内网、回环、链路本地、元数据地址和重定向。
- * 测试可通过 ALLOW_LOOPBACK_UPSTREAM=1 放行 http://127.0.0.1 / http://[::1]。
+ * 是否放行本地回环（http://127.0.0.1 / http://[::1]）与域名白名单均由后台前端环境配置传入。
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,8 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FALLBACK_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
-const FALLBACK_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
+const FALLBACK_UPSTREAM_URL = '';
+const FALLBACK_GPT_UPSTREAM_URL = '';
 const MAX_URL_LENGTH = 300;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
@@ -116,8 +116,9 @@ function mappedIpv4(ip) {
   return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
 }
 
-export function loopbackAllowed() {
-  return process.env.ALLOW_LOOPBACK_UPSTREAM === '1';
+export function loopbackAllowed(settings = null) {
+  if (settings && typeof settings === 'object') return Boolean(settings.allowLoopbackUpstream);
+  return false;
 }
 
 export function isBlockedAddress(address, { allowLoopback = false } = {}) {
@@ -152,6 +153,52 @@ function hostnameDenied(hostname) {
   return false;
 }
 
+export function parseOriginAllowlist(raw, { strict = false, label = '域名白名单' } = {}) {
+  const items = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[\r\n,，;；]+/);
+  const out = [];
+  for (const part of items) {
+    const item = String(part || '').trim();
+    if (!item) continue;
+    const candidate = item.includes('://') ? item : `https://${item}`;
+    let url;
+    try {
+      url = new URL(candidate);
+    } catch {
+      if (strict) {
+        const err = new Error(`${label}中包含无效地址：${item}`);
+        err.code = 'ALLOWLIST_INVALID';
+        err.status = 400;
+        throw err;
+      }
+      continue;
+    }
+    const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
+    const valid = url.protocol === 'https:'
+      && !url.username
+      && !url.password
+      && url.pathname === '/'
+      && !url.search
+      && !url.hash
+      && Boolean(hostname)
+      && !hostnameDenied(hostname)
+      && !(net.isIP(hostname) && isBlockedAddress(hostname, { allowLoopback: false }));
+    if (!valid) {
+      if (strict) {
+        const err = new Error(`${label}仅支持公网 HTTPS 域名或源（无效项：${item}）`);
+        err.code = 'ALLOWLIST_INVALID';
+        err.status = 400;
+        throw err;
+      }
+      continue;
+    }
+    if (!out.includes(url.origin)) out.push(url.origin);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
 function loadPackagedUpstream() {
   try {
     const file = path.join(APP_ROOT, 'default-config.json');
@@ -161,22 +208,13 @@ function loadPackagedUpstream() {
   return '';
 }
 
-export function allowedUpstreamOrigins() {
+export function allowedUpstreamOrigins(allowlist = []) {
   const origins = new Set();
-  const add = (raw) => {
-    try {
-      const url = new URL(String(raw || '').trim());
-      if (url.protocol !== 'https:') return;
-      if (url.username || url.password) return;
-      if (url.pathname !== '/' || url.search || url.hash) return;
-      origins.add(url.origin);
-    } catch { /* ignore malformed allowlist entries */ }
-  };
-  add(process.env.UPSTREAM_URL || loadPackagedUpstream() || FALLBACK_UPSTREAM_URL);
-  for (const part of String(process.env.UPSTREAM_HOST_ALLOWLIST || '').split(',')) {
-    const item = part.trim();
-    if (!item) continue;
-    add(item.includes('://') ? item : `https://${item}`);
+  for (const origin of parseOriginAllowlist([loadPackagedUpstream() || FALLBACK_UPSTREAM_URL])) {
+    origins.add(origin);
+  }
+  for (const origin of parseOriginAllowlist(allowlist)) {
+    origins.add(origin);
   }
   return origins;
 }
@@ -190,30 +228,21 @@ function loadPackagedGptUpstream() {
   return '';
 }
 
-export function allowedGptUpstreamOrigins() {
+export function allowedGptUpstreamOrigins(allowlist = []) {
   const origins = new Set();
-  const add = (raw) => {
-    try {
-      const url = new URL(String(raw || '').trim());
-      if (url.protocol !== 'https:') return;
-      if (url.username || url.password) return;
-      if (url.pathname !== '/' || url.search || url.hash) return;
-      origins.add(url.origin);
-    } catch { /* ignore malformed allowlist entries */ }
-  };
-  add(process.env.GPT_UPSTREAM_URL || loadPackagedGptUpstream() || FALLBACK_GPT_UPSTREAM_URL);
-  for (const part of String(process.env.GPT_UPSTREAM_HOST_ALLOWLIST || process.env.UPSTREAM_HOST_ALLOWLIST || '').split(',')) {
-    const item = part.trim();
-    if (!item) continue;
-    add(item.includes('://') ? item : `https://${item}`);
+  for (const origin of parseOriginAllowlist([loadPackagedGptUpstream() || FALLBACK_GPT_UPSTREAM_URL])) {
+    origins.add(origin);
+  }
+  for (const origin of parseOriginAllowlist(allowlist)) {
+    origins.add(origin);
   }
   return origins;
 }
 
-export function inspectGptUpstreamUrl(raw, { allowLoopback = loopbackAllowed() } = {}) {
+export function inspectGptUpstreamUrl(raw, { allowLoopback = false, allowedOrigins = null, allowlist = null } = {}) {
   return inspectUpstreamUrl(raw, {
     allowLoopback,
-    allowedOrigins: allowedGptUpstreamOrigins()
+    allowedOrigins: allowedOrigins || allowedGptUpstreamOrigins(allowlist || [])
   });
 }
 
@@ -223,7 +252,7 @@ function isLoopbackLiteral(hostname, allowLoopback) {
   return host === '127.0.0.1' || host === '::1';
 }
 
-export function inspectUpstreamUrl(raw, { allowLoopback = loopbackAllowed(), allowedOrigins = null, codes = null } = {}) {
+export function inspectUpstreamUrl(raw, { allowLoopback = false, allowedOrigins = null, allowlist = null, codes = null } = {}) {
   const rule = { ...DEFAULT_CODES, ...(codes || {}) };
   const input = String(raw ?? '').trim();
   if (!input || input.length > MAX_URL_LENGTH || /[\u0000-\u0020\\@]/.test(input)) {
@@ -252,8 +281,11 @@ export function inspectUpstreamUrl(raw, { allowLoopback = loopbackAllowed(), all
     return { ok: false, error: rule.blocked, message: rule.blockedMessage };
   }
   const origin = url.origin;
-  const origins = allowedOrigins || allowedUpstreamOrigins();
-  if (!loopback && !origins.has(origin)) {
+  const origins = allowedOrigins || allowedUpstreamOrigins(allowlist || []);
+  // With no packaged/explicit allowlist, the admin UI may configure any
+  // externally reachable HTTPS origin. DNS resolution below still rejects
+  // private, loopback, link-local and metadata addresses.
+  if (!loopback && origins.size > 0 && !origins.has(origin)) {
     return { ok: false, error: rule.blocked, message: rule.blockedMessage };
   }
   return { ok: true, origin, hostname };
@@ -313,12 +345,13 @@ export function safeUpstreamRequest(origin, requestPath, {
   body = null,
   timeoutMs = 10000,
   maxResponseBytes = MAX_RESPONSE_BYTES,
-  allowLoopback = loopbackAllowed(),
+  allowLoopback = false,
   allowedOrigins = null,
+  allowlist = null,
   codes = null
 } = {}) {
   const rule = { ...DEFAULT_CODES, ...(codes || {}) };
-  const checked = inspectUpstreamUrl(origin, { allowLoopback, allowedOrigins, codes: rule });
+  const checked = inspectUpstreamUrl(origin, { allowLoopback, allowedOrigins, allowlist, codes: rule });
   if (!checked.ok) return Promise.resolve(failResult(checked.error, checked.message));
   let url;
   try {

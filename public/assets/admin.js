@@ -121,11 +121,25 @@ function statusPill(st) {
 }
 
 // ---------- Auth ----------
+function showSetupScreen() {
+  $('admin-shell').classList.add('hidden');
+  $('auth-screen').classList.remove('hidden');
+  $('setup-form')?.classList.remove('hidden');
+  $('login-form').classList.add('hidden');
+  $('twofa-form').classList.add('hidden');
+  $('auth-title').textContent = '首次部署初始化';
+  $('auth-subtitle').textContent = '在浏览器中完成管理员与基础环境初始化，无需编辑代码或 .env';
+  appState.temp2faToken = null;
+}
+
 function showAuthScreen() {
   $('admin-shell').classList.add('hidden');
   $('auth-screen').classList.remove('hidden');
+  $('setup-form')?.classList.add('hidden');
   $('login-form').classList.remove('hidden');
   $('twofa-form').classList.add('hidden');
+  $('auth-title').textContent = '管理员登录';
+  $('auth-subtitle').textContent = '请输入管理员账号和密码继续';
   appState.temp2faToken = null;
 }
 
@@ -162,6 +176,44 @@ function renderAdminProfile(admin) {
     $('admin-sessions-info').textContent = `当前在线会话：${cnt} 个 · 登录有效期 ${hrs} 小时（改密自动踢出全部设备）`;
   }
 }
+
+$('setup-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = $('setup-user').value.trim();
+  const password = $('setup-pass').value;
+  const confirmPass = $('setup-pass-confirm').value;
+  if (password !== confirmPass) {
+    toast('两次输入的管理员密码不一致', 'bad');
+    return;
+  }
+  const btn = $('btn-setup-init');
+  btn.disabled = true;
+  try {
+    const initialSettings = {};
+    const siteName = $('setup-site-name')?.value.trim();
+    const siteUrl = $('setup-site-url')?.value.trim();
+    const upstreamUrl = $('setup-upstream-url')?.value.trim();
+    const upstreamApiKey = $('setup-upstream-key')?.value.trim();
+    if (siteName) initialSettings.siteName = siteName;
+    if (siteUrl) initialSettings.siteUrl = siteUrl;
+    if (upstreamUrl) initialSettings.upstreamUrl = upstreamUrl;
+    if (upstreamApiKey) initialSettings.upstreamApiKey = upstreamApiKey;
+
+    const res = await api('/api/admin/setup/init', {
+      method: 'POST',
+      body: JSON.stringify({ username, password, settings: initialSettings })
+    });
+    toast('初始化完成，已自动登录管理后台', 'ok');
+    showAdminShell(res.admin);
+    if (!res.settings?.configured?.upstream) {
+      switchTab('settings');
+    }
+  } catch (err) {
+    toast(err.message, 'bad');
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -268,6 +320,28 @@ async function loadOverview() {
   try {
     const res = await api('/api/admin/overview');
     renderAdminProfile(res.admin);
+    const guide = $('setup-guide-banner');
+    if (guide) {
+      const summary = res.setupSummary || {};
+      if (!summary.upstreamConfigured) {
+        const missing = [];
+        if (!summary.hasUpstreamUrl) missing.push('Gemini 上游主站地址');
+        if (!summary.hasUpstreamApiKey) missing.push('上游 API Key');
+        guide.style.display = 'block';
+        guide.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <strong>尚未完成上游环境配置</strong>
+              <div class="muted" style="margin-top:4px;">缺少：${esc(missing.join('、') || '上游配置')}。所有业务与运行环境参数均可直接在前端界面配置并实时生效。</div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="button" data-goto="settings">前往配置环境</button>
+          </div>
+        `;
+      } else {
+        guide.style.display = 'none';
+        guide.innerHTML = '';
+      }
+    }
     const s = res.stats;
     $('overview-stats').innerHTML = [
       { label: '今日 / 累计订单', val: `${s.ordersToday} / ${s.ordersTotal}`, sub: `进行中 ${s.ordersRunning} · 成功率 ${s.successRate}%` },
@@ -1276,24 +1350,63 @@ function setChecked(id, val) {
   if (el) el.checked = Boolean(val);
 }
 
+function renderRuntimeEnv(runtime) {
+  const grid = $('runtime-env-grid');
+  if (!grid) return;
+  if (!runtime) {
+    grid.innerHTML = '<div class="muted">暂无容器引导信息</div>';
+    return;
+  }
+  const items = [
+    ['监听地址 (HOST:PORT)', `${runtime.host || '0.0.0.0'}:${runtime.port || 10007}`],
+    ['时区 (TZ)', runtime.tz || '-'],
+    ['数据目录 (DATA_DIR)', runtime.dataDir || '-'],
+    ['业务配置存储', runtime.configStorage || '-'],
+    ['加密主密钥来源', runtime.masterKeySource || '-'],
+    ['Node 运行时', runtime.nodeVersion || '-']
+  ];
+  grid.innerHTML = items.map(([k, v]) => `
+    <div class="runtime-env-item">
+      <div class="runtime-env-key">${esc(k)}</div>
+      <div class="runtime-env-val mono">${esc(v)}</div>
+    </div>
+  `).join('');
+}
+
+function renderSettingsStatusPills(settings) {
+  const wrap = $('settings-status-pills');
+  if (!wrap) return;
+  const c = settings.configured || {};
+  wrap.innerHTML = [
+    c.upstream ? '<span class="pill pill-ok">Gemini 上游已配置</span>' : '<span class="pill pill-warn">Gemini 上游未配置</span>',
+    c.gpt ? '<span class="pill pill-ok">GPT 上游已配置</span>' : '<span class="pill pill-muted">GPT 未配置</span>',
+    c.telegram ? '<span class="pill pill-ok">TG 通知已启用</span>' : '<span class="pill pill-muted">TG 未启用</span>'
+  ].join('');
+}
+
 async function loadSettings() {
   try {
-    const [{ settings }, { admin }] = await Promise.all([
+    const [{ settings, runtime }, { admin }] = await Promise.all([
       api('/api/admin/settings'),
       api('/api/admin/auth/me')
     ]);
     appState.settings = settings;
     renderAdminProfile(admin);
+    renderSettingsStatusPills(settings);
+    renderRuntimeEnv(runtime);
 
     // Settings form
+    setVal('set-upstream-mode', settings.upstreamMode || 'platform_v1');
     setVal('set-upstream-url', settings.upstreamUrl || settings.defaultUpstreamUrl || '');
-    setPlaceholder('set-upstream-url', settings.defaultUpstreamUrl || 'https://gemini.vpss.eu.cc');
+    setPlaceholder('set-upstream-url', settings.defaultUpstreamUrl || 'https://your-upstream.example');
     setVal('set-upstream-key', '');
     setPlaceholder('set-upstream-key', settings.hasUpstreamApiKey ? `已配置 (${settings.upstreamApiKeyMasked})，留空不修改` : 'gp_live_...');
-    setVal('set-gpt-upstream-url', settings.gptUpstreamUrl || settings.defaultGptUpstreamUrl || 'https://kcgpt.vpss.eu.cc');
-    setPlaceholder('set-gpt-upstream-url', settings.defaultGptUpstreamUrl || 'https://kcgpt.vpss.eu.cc');
+    $('btn-clear-upstream-key')?.classList.toggle('hidden', !settings.hasUpstreamApiKey);
+    setVal('set-gpt-upstream-url', settings.gptUpstreamUrl || settings.defaultGptUpstreamUrl || '');
+    setPlaceholder('set-gpt-upstream-url', settings.defaultGptUpstreamUrl || 'https://your-gpt-upstream.example');
     setVal('set-gpt-card-key', '');
     setPlaceholder('set-gpt-card-key', settings.hasGptCardKey ? `已配置 (${settings.gptCardKeyMasked})，留空不修改` : 'XY-XXXXX-XXXXX');
+    $('btn-clear-gpt-key')?.classList.toggle('hidden', !settings.hasGptCardKey);
     setVal('set-default-proxy', settings.defaultProxy || '');
     setVal('set-allowed-regions', Array.isArray(settings.allowedRegions) ? settings.allowedRegions.join(',') : '');
     setVal('set-card-strategy', settings.cardStrategy || 'least_used');
@@ -1301,6 +1414,10 @@ async function loadSettings() {
     setVal('set-timeout-sec', settings.orderTimeoutSec || 360);
     setVal('set-low-card', settings.lowCardThreshold ?? 3);
     setVal('set-low-cdk', settings.lowCdkThreshold ?? 5);
+    setVal('set-max-email-failures', settings.maxEmailFailures ?? 5);
+    setVal('set-max-cdk-refunds', settings.maxCdkAutoRefunds ?? 3);
+    setVal('set-cdk-cooldown-sec', Math.round(Number(settings.cdkRetryCooldownMs ?? 15000) / 1000));
+    setVal('set-session-ttl-hours', settings.adminSessionTtlHours ?? 12);
     setChecked('set-extension-only-auth', settings.extensionOnlyAuth !== false);
     setChecked('set-cloud-login-enabled', Boolean(settings.cloudLoginEnabled));
     setChecked('set-pause-region-lock', settings.pauseOnRegionLock !== false);
@@ -1310,14 +1427,22 @@ async function loadSettings() {
     setVal('set-site-sub', settings.siteSubtitle || '');
     setVal('set-announcement', settings.announcement || '');
     setVal('set-support', settings.supportContact || '');
+    setVal('set-site-url', settings.siteUrl || '');
     setVal('set-ext-url', settings.extensionDownloadUrl || '');
     setChecked('set-maintenance', settings.maintenanceMode);
     setVal('set-maintenance-msg', settings.maintenanceMessage || '');
+    setVal('set-trust-proxy', settings.trustProxy || 'loopback, linklocal, uniquelocal');
+    setVal('set-upstream-allowlist', Array.isArray(settings.upstreamHostAllowlist) ? settings.upstreamHostAllowlist.join(', ') : '');
+    setVal('set-gpt-allowlist', Array.isArray(settings.gptUpstreamHostAllowlist) ? settings.gptUpstreamHostAllowlist.join(', ') : '');
+    setVal('set-tg-allowlist', Array.isArray(settings.tgApiBaseAllowlist) ? settings.tgApiBaseAllowlist.join(', ') : '');
+    setChecked('set-portal-heartbeat', settings.portalHeartbeatEnabled !== false);
+    setChecked('set-allow-loopback', Boolean(settings.allowLoopbackUpstream));
 
     // TG form
     setChecked('tg-enabled', settings.tgEnabled);
     setVal('tg-token', '');
     setPlaceholder('tg-token', settings.hasTgBotToken ? `已配置 (${settings.tgBotTokenMasked})，留空不修改` : '123456789:AAH...');
+    $('btn-clear-tg-token')?.classList.toggle('hidden', !settings.hasTgBotToken);
     setVal('tg-chat-id', settings.tgChatId || '');
     setVal('tg-thread-id', settings.tgThreadId || '');
     setVal('tg-api-base', settings.tgApiBase || 'https://api.telegram.org');
@@ -1403,15 +1528,31 @@ $('btn-test-tg').addEventListener('click', async () => {
 });
 $('btn-load-tg-logs').addEventListener('click', loadTgLogs);
 
-$('settings-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+$('btn-clear-tg-token')?.addEventListener('click', async () => {
+  if (!confirm('确认清空已保存的 Telegram Bot Token？')) return;
   try {
     await api('/api/admin/settings', {
       method: 'PUT',
+      body: JSON.stringify({ clearTgBotToken: true })
+    });
+    toast('已清空 Telegram Bot Token', 'ok');
+    loadSettings();
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+});
+
+$('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const cooldownSec = Number($('set-cdk-cooldown-sec')?.value ?? 15);
+    await api('/api/admin/settings', {
+      method: 'PUT',
       body: JSON.stringify({
+        upstreamMode: $('set-upstream-mode')?.value || 'platform_v1',
         upstreamUrl: $('set-upstream-url').value.trim(),
         upstreamApiKey: $('set-upstream-key').value.trim() || undefined,
-        gptUpstreamUrl: $('set-gpt-upstream-url')?.value.trim() || undefined,
+        gptUpstreamUrl: $('set-gpt-upstream-url') ? $('set-gpt-upstream-url').value.trim() : undefined,
         gptCardKey: $('set-gpt-card-key')?.value.trim() || undefined,
         defaultProxy: $('set-default-proxy').value.trim(),
         allowedRegions: $('set-allowed-regions').value.trim(),
@@ -1423,18 +1564,57 @@ $('settings-form').addEventListener('submit', async (e) => {
         orderTimeoutSec: Number($('set-timeout-sec').value),
         lowCardThreshold: Number($('set-low-card').value),
         lowCdkThreshold: Number($('set-low-cdk').value),
+        maxEmailFailures: Number($('set-max-email-failures')?.value ?? 5),
+        maxCdkAutoRefunds: Number($('set-max-cdk-refunds')?.value ?? 3),
+        cdkRetryCooldownMs: Number.isFinite(cooldownSec) && cooldownSec >= 0 ? Math.round(cooldownSec * 1000) : 15000,
+        adminSessionTtlHours: Number($('set-session-ttl-hours')?.value ?? 12),
         autoRefundCdkOnFail: $('set-auto-refund').checked,
         autoDeclineCardOnPaymentDeclined: $('set-auto-decline').checked,
         siteName: $('set-site-name').value.trim(),
         siteSubtitle: $('set-site-sub').value.trim(),
         announcement: $('set-announcement').value.trim(),
         supportContact: $('set-support').value.trim(),
+        siteUrl: $('set-site-url').value.trim(),
         extensionDownloadUrl: $('set-ext-url').value.trim(),
         maintenanceMode: $('set-maintenance').checked,
-        maintenanceMessage: $('set-maintenance-msg').value.trim()
+        maintenanceMessage: $('set-maintenance-msg').value.trim(),
+        trustProxy: $('set-trust-proxy')?.value.trim() || 'loopback, linklocal, uniquelocal',
+        upstreamHostAllowlist: $('set-upstream-allowlist') ? $('set-upstream-allowlist').value.trim() : undefined,
+        gptUpstreamHostAllowlist: $('set-gpt-allowlist') ? $('set-gpt-allowlist').value.trim() : undefined,
+        tgApiBaseAllowlist: $('set-tg-allowlist') ? $('set-tg-allowlist').value.trim() : undefined,
+        portalHeartbeatEnabled: $('set-portal-heartbeat')?.checked !== false,
+        allowLoopbackUpstream: Boolean($('set-allow-loopback')?.checked)
       })
     });
-    toast('系统设置已保存', 'ok');
+    toast('环境配置已保存并生效', 'ok');
+    loadSettings();
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+});
+
+$('btn-clear-upstream-key')?.addEventListener('click', async () => {
+  if (!confirm('确认清空已保存的 Gemini 上游 API Key？')) return;
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ clearUpstreamApiKey: true })
+    });
+    toast('已清空 Gemini 上游 API Key', 'ok');
+    loadSettings();
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+});
+
+$('btn-clear-gpt-key')?.addEventListener('click', async () => {
+  if (!confirm('确认清空已保存的 GPT 上游卡密？')) return;
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ clearGptCardKey: true })
+    });
+    toast('已清空 GPT 上游卡密', 'ok');
     loadSettings();
   } catch (err) {
     toast(err.message, 'bad');
@@ -1447,7 +1627,9 @@ $('btn-test-upstream').addEventListener('click', async () => {
       method: 'POST',
       body: JSON.stringify({
         upstreamUrl: $('set-upstream-url').value.trim(),
-        upstreamApiKey: $('set-upstream-key').value.trim() || undefined
+        upstreamApiKey: $('set-upstream-key').value.trim() || undefined,
+        allowLoopbackUpstream: Boolean($('set-allow-loopback')?.checked),
+        upstreamHostAllowlist: $('set-upstream-allowlist') ? $('set-upstream-allowlist').value.trim() : undefined
       })
     });
     const cl = r.cloudLogin;
@@ -1468,7 +1650,9 @@ $('btn-test-gpt-upstream')?.addEventListener('click', async () => {
       method: 'POST',
       body: JSON.stringify({
         gptUpstreamUrl: $('set-gpt-upstream-url')?.value.trim() || undefined,
-        gptCardKey: $('set-gpt-card-key')?.value.trim() || undefined
+        gptCardKey: $('set-gpt-card-key')?.value.trim() || undefined,
+        allowLoopbackUpstream: Boolean($('set-allow-loopback')?.checked),
+        gptUpstreamHostAllowlist: $('set-gpt-allowlist') ? $('set-gpt-allowlist').value.trim() : undefined
       })
     });
     const c = r.card || {};
@@ -1830,6 +2014,11 @@ applyAdminTheme(localStorage.getItem('portal_admin_theme') || 'auto');
 // Init session check
 (async () => {
   try {
+    const setup = await api('/api/admin/setup/status');
+    if (setup && setup.initialized === false) {
+      showSetupScreen();
+      return;
+    }
     const res = await api('/api/admin/auth/me');
     showAdminShell(res.admin);
   } catch {

@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>管理后台 · Gemini CDK 兑换系统</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
-  <link rel="stylesheet" href="/assets/tokens.css?v=1.2.4">
-  <link rel="stylesheet" href="/assets/admin.css?v=1.2.4">
+  <link rel="stylesheet" href="/assets/tokens.css?v=1.3.1">
+  <link rel="stylesheet" href="/assets/admin.css?v=1.3.1">
 </head>
 <body>
   <!-- 登录 / 2FA 界面 -->
@@ -50,6 +50,37 @@
         </div>
         <h1 id="auth-title">管理员登录</h1>
         <p class="muted" id="auth-subtitle">请输入管理员账号和密码继续</p>
+
+        <form id="setup-form" class="form-stack hidden">
+          <div class="twofa-banner">首次部署无需修改代码或 `.env`。请创建管理员账号，并可按需预设上游主站地址与密钥（进入后台后随时可完整配置）。</div>
+          <label>管理员用户名
+            <input id="setup-user" class="input" type="text" value="admin" minlength="3" maxlength="32" required autocomplete="username">
+          </label>
+          <label>管理员密码（至少 8 位）
+            <input id="setup-pass" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
+          </label>
+          <label>确认管理员密码
+            <input id="setup-pass-confirm" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
+          </label>
+          <details class="setup-optional">
+            <summary>可选：立即预设站点与上游主站环境（可跳过稍后配置）</summary>
+            <div class="form-stack setup-optional-body">
+              <label>前台站点名称
+                <input id="setup-site-name" class="input" type="text" placeholder="Google AI 订阅开通平台 · CDK 自助兑换中心">
+              </label>
+              <label>公网访问地址
+                <input id="setup-site-url" class="input mono" type="url" placeholder="https://portal.example.com">
+              </label>
+              <label>Gemini 上游主站地址
+                <input id="setup-upstream-url" class="input mono" type="url" placeholder="https://your-upstream.example">
+              </label>
+              <label>Gemini 上游 API Key
+                <input id="setup-upstream-key" class="input mono" type="password" placeholder="gp_live_...">
+              </label>
+            </div>
+          </details>
+          <button class="btn btn-primary full" type="submit" id="btn-setup-init">完成初始化并进入后台</button>
+        </form>
 
         <form id="login-form" class="form-stack">
           <label>用户名
@@ -121,7 +152,7 @@
         </button>
         <button class="side-item" data-tab="settings" type="button">
           <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>系统与 2FA</span>
+          <span>环境与 2FA</span>
         </button>
       </nav>
 
@@ -154,6 +185,7 @@
           </div>
         </div>
         <div class="card update-banner" id="update-banner" style="display:none;"></div>
+        <div class="card setup-guide-banner" id="setup-guide-banner" style="display:none;"></div>
         <div class="stats-grid" id="overview-stats"></div>
         <div class="card upstream-result-card" id="upstream-quick-result" style="display:none;"></div>
         <div class="card">
@@ -327,7 +359,10 @@
           <form id="tg-form" class="form-grid">
             <label class="span-2 check-line"><input type="checkbox" id="tg-enabled"> 启用 Telegram 通知推送</label>
             <label>Bot Token（加密保存，留空不修改）
-              <input id="tg-token" class="input mono" type="password" placeholder="123456789:AAH...">
+              <div class="input-with-action">
+                <input id="tg-token" class="input mono" type="password" placeholder="123456789:AAH...">
+                <button class="btn btn-ghost btn-sm hidden" id="btn-clear-tg-token" type="button" title="清除已保存的 Bot Token">清空</button>
+              </div>
             </label>
             <label>Chat ID（支持多个，用英文逗号分隔）
               <input id="tg-chat-id" class="input mono" type="text" placeholder="-1001234567890, 987654321">
@@ -375,26 +410,45 @@
       <section class="tab-panel hidden" id="tab-settings">
         <div class="page-head">
           <div>
-            <h2>系统设置与 2FA 安全中心</h2>
-            <p class="muted">配置上游订单 API、站点品牌、卡池调度策略以及管理员 2FA 双因素认证</p>
+            <h2>环境配置与 2FA 安全中心</h2>
+            <p class="muted">所有业务、风控、代理与网络安全环境配置均在此前端界面管理并加密持久化，保存后即时热生效；部署文件仅保留容器启动所需的 HOST / PORT / DATA_DIR</p>
           </div>
         </div>
 
         <div class="card">
-          <h3>上游主站 API 与调度策略</h3>
+          <div class="card-head">
+            <h3>业务与运行环境配置</h3>
+            <div class="inline" id="settings-status-pills"></div>
+          </div>
           <form id="settings-form" class="form-grid">
-            <label>上游主站地址（已自动预置，留空自动恢复默认）
-              <input id="set-upstream-url" class="input mono" type="text" placeholder="https://gemini.vpss.eu.cc">
+            <div class="span-2 sub-label">1. 上游通道与凭据</div>
+            <label>上游接入模式
+              <select id="set-upstream-mode" class="input">
+                <option value="platform_v1">标准开放平台 API（platform_v1）</option>
+                <option value="panel_local">本地面板兼容模式（panel_local）</option>
+              </select>
+            </label>
+            <label>Gemini 上游主站地址
+              <input id="set-upstream-url" class="input mono" type="text" placeholder="https://your-upstream.example">
             </label>
             <label>上游 API Key（加密保存，留空不修改）
-              <input id="set-upstream-key" class="input mono" type="password" placeholder="gp_live_...">
+              <div class="input-with-action">
+                <input id="set-upstream-key" class="input mono" type="password" placeholder="gp_live_...">
+                <button class="btn btn-ghost btn-sm hidden" id="btn-clear-upstream-key" type="button" title="清除已保存的上游 API Key">清空</button>
+              </div>
             </label>
-            <label>GPT 上游地址（XY 充值中心，默认 https://kcgpt.vpss.eu.cc）
-              <input id="set-gpt-upstream-url" class="input mono" type="text" placeholder="https://kcgpt.vpss.eu.cc">
+            <label>GPT 上游地址（可选）
+              <input id="set-gpt-upstream-url" class="input mono" type="text" placeholder="https://your-gpt-upstream.example">
             </label>
             <label>GPT 上游卡密 X-Card-Key（加密保存，留空不修改）
-              <input id="set-gpt-card-key" class="input mono" type="password" placeholder="XY-XXXXX-XXXXX">
+              <div class="input-with-action">
+                <input id="set-gpt-card-key" class="input mono" type="password" placeholder="XY-XXXXX-XXXXX">
+                <button class="btn btn-ghost btn-sm hidden" id="btn-clear-gpt-key" type="button" title="清除已保存的 GPT 卡密">清空</button>
+              </div>
             </label>
+
+            <div class="span-2 divider"></div>
+            <div class="span-2 sub-label">2. 调度、风控与会话策略</div>
             <label>全局默认出口代理（国家未单独设代理时生效）
               <input id="set-default-proxy" class="input mono" type="text" placeholder="http:// 或 socks5://user:pass@host:port">
             </label>
@@ -420,6 +474,18 @@
             <label>CDK 低库存告警阈值（未使用 ≤）
               <input id="set-low-cdk" class="input mono" type="number" min="0">
             </label>
+            <label>同邮箱最大失败熔断次数（2–100）
+              <input id="set-max-email-failures" class="input mono" type="number" min="2" max="100">
+            </label>
+            <label>单 CDK 最大自动退回次数（1–50）
+              <input id="set-max-cdk-refunds" class="input mono" type="number" min="1" max="50">
+            </label>
+            <label>CDK 失败重试冷却时间（秒，0–600）
+              <input id="set-cdk-cooldown-sec" class="input mono" type="number" min="0" max="600">
+            </label>
+            <label>管理员登录会话有效期（小时，1–168）
+              <input id="set-session-ttl-hours" class="input mono" type="number" min="1" max="168">
+            </label>
             <div class="span-2 checks-wrap">
               <label class="check-line"><input type="checkbox" id="set-extension-only-auth"> 仅允许浏览器插件一键授权（关闭前台手动粘贴 Cookie 入口）</label>
               <label class="check-line"><input type="checkbox" id="set-cloud-login-enabled"> 开启前台「云端免插件直登」通道（需上游主站已开通按月云端免插件套餐且有在线协议节点）</label>
@@ -429,6 +495,7 @@
             </div>
 
             <div class="span-2 divider"></div>
+            <div class="span-2 sub-label">3. 站点品牌与前台展示</div>
             <label>前台站点名称
               <input id="set-site-name" class="input" type="text">
             </label>
@@ -441,6 +508,9 @@
             <label>客服链接 / Telegram 用户名
               <input id="set-support" class="input" type="text" placeholder="@support 或 https://t.me/...">
             </label>
+            <label>公网访问地址（用于 Telegram 通知链接与扩展推送）
+              <input id="set-site-url" class="input mono" type="url" placeholder="https://portal.example.com">
+            </label>
             <label>浏览器授权插件下载地址
               <input id="set-ext-url" class="input" type="text" placeholder="https://.../extension.zip">
             </label>
@@ -448,12 +518,46 @@
             <label class="span-2">维护提示文案
               <input id="set-maintenance-msg" class="input" type="text">
             </label>
+
+            <div class="span-2 divider"></div>
+            <div class="span-2 sub-label">4. 运行环境与网络安全（热生效，无需重启）</div>
+            <label>反向代理信任规则（Express trust proxy）
+              <input id="set-trust-proxy" class="input mono" type="text" list="trust-proxy-presets" placeholder="loopback, linklocal, uniquelocal">
+              <datalist id="trust-proxy-presets">
+                <option value="loopback, linklocal, uniquelocal"></option>
+                <option value="1"></option>
+                <option value="false"></option>
+                <option value="true"></option>
+              </datalist>
+            </label>
+            <label>Gemini 上游域名白名单（逗号分隔，留空允许任意公网 HTTPS）
+              <input id="set-upstream-allowlist" class="input mono" type="text" placeholder="留空表示允许任意公网 HTTPS（仍拦截内网/SSRF）">
+            </label>
+            <label>GPT 上游域名白名单（逗号分隔，留空允许任意公网 HTTPS）
+              <input id="set-gpt-allowlist" class="input mono" type="text" placeholder="留空表示允许任意公网 HTTPS">
+            </label>
+            <label>Telegram API 域名白名单（逗号分隔，留空允许任意公网 HTTPS 反代）
+              <input id="set-tg-allowlist" class="input mono" type="text" placeholder="填写后启用严格白名单并自动包含 api.telegram.org">
+            </label>
+            <div class="span-2 checks-wrap">
+              <label class="check-line"><input type="checkbox" id="set-portal-heartbeat"> 向主站定期上报实例在线心跳（仅含实例 ID、版本与汇总计数，不含密钥或隐私）</label>
+              <label class="check-line"><input type="checkbox" id="set-allow-loopback"> 允许本地回环上游（放行 http://127.0.0.1 / http://[::1]，仅本地联调时开启）</label>
+            </div>
+
             <div class="span-2 inline">
-              <button class="btn btn-primary" type="submit">保存系统设置</button>
+              <button class="btn btn-primary" type="submit">保存全部环境配置</button>
               <button class="btn btn-secondary" id="btn-test-upstream" type="button">测试 Gemini 上游</button>
               <button class="btn btn-secondary" id="btn-test-gpt-upstream" type="button">测试 GPT 卡密与余额</button>
             </div>
           </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>容器引导环境状态（只读）</h3>
+            <span class="pill pill-muted">仅启动层参数留在 .env / Docker</span>
+          </div>
+          <div class="runtime-env-grid" id="runtime-env-grid"></div>
         </div>
 
         <div class="two-col">
@@ -535,6 +639,6 @@
   </div>
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <script src="/assets/admin.js?v=1.3.0"></script>
+  <script src="/assets/admin.js?v=1.3.1"></script>
 </body>
 </html>

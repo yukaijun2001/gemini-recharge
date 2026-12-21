@@ -1,4 +1,4 @@
-import { inspectUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
+import { inspectUpstreamUrl, loopbackAllowed, parseOriginAllowlist, safeUpstreamRequest } from '../utils/safe-url.js';
 
 const TG_BOT_TOKEN_RE = /^[0-9]{5,16}:[A-Za-z0-9_-]{8,64}$/;
 const TG_CHAT_RE = /^(?:-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/;
@@ -17,17 +17,14 @@ export const TG_URL_CODES = {
   tooLargeMessage: 'Telegram 响应超出大小限制'
 };
 
-export function allowedTelegramOrigins() {
-  const origins = new Set(['https://api.telegram.org']);
-  for (const part of String(process.env.TG_API_BASE_ALLOWLIST || '').split(',')) {
-    const item = part.trim();
-    if (!item) continue;
-    try {
-      const url = new URL(item.includes('://') ? item : `https://${item}`);
-      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) continue;
-      origins.add(url.origin);
-    } catch { /* ignore malformed allowlist entries */ }
-  }
+export function allowedTelegramOrigins(allowlist = []) {
+  const configured = parseOriginAllowlist(allowlist);
+  // When no allowlist is configured in the admin UI, allow any
+  // public HTTPS Telegram-compatible endpoint. safe-url still rejects
+  // loopback, private, link-local and metadata addresses and validates DNS at
+  // request time. An explicit UI allowlist switches back to strict mode.
+  if (configured.length === 0) return new Set();
+  const origins = new Set(['https://api.telegram.org', ...configured]);
   return origins;
 }
 
@@ -36,10 +33,10 @@ export function normalizeBotToken(raw) {
   return TG_BOT_TOKEN_RE.test(token) ? token : '';
 }
 
-export function inspectTelegramApiBase(raw, { allowLoopback = loopbackAllowed() } = {}) {
+export function inspectTelegramApiBase(raw, { allowLoopback = false, allowlist = [] } = {}) {
   return inspectUpstreamUrl(String(raw || 'https://api.telegram.org').trim(), {
     allowLoopback,
-    allowedOrigins: allowedTelegramOrigins(),
+    allowedOrigins: allowedTelegramOrigins(allowlist),
     codes: TG_URL_CODES
   });
 }
@@ -56,9 +53,25 @@ export class TelegramNotifier {
     this.db = db;
   }
 
-  async sendRaw({ botToken, chatId, threadId = '', apiBase = 'https://api.telegram.org', text, event = 'custom' }) {
+  async sendRaw({
+    botToken,
+    chatId,
+    threadId = '',
+    apiBase = 'https://api.telegram.org',
+    text,
+    event = 'custom',
+    allowLoopback = undefined,
+    allowlist = undefined
+  }) {
+    const rawSettings = this.db?.getRawSettings?.() || {};
+    const effLoopback = allowLoopback !== undefined ? Boolean(allowLoopback) : loopbackAllowed(rawSettings);
+    const effAllowlist = allowlist !== undefined ? allowlist : (rawSettings.tgApiBaseAllowlist || []);
+    const allowedOrigins = allowedTelegramOrigins(effAllowlist);
     const token = normalizeBotToken(botToken);
-    const checked = inspectTelegramApiBase(apiBase || 'https://api.telegram.org');
+    const checked = inspectTelegramApiBase(apiBase || 'https://api.telegram.org', {
+      allowLoopback: effLoopback,
+      allowlist: effAllowlist
+    });
     const targets = String(chatId || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
     if (!String(botToken || '').trim() || targets.length === 0) {
       return { ok: false, error: 'TG_NOT_CONFIGURED', message: 'Telegram 机器人或 Chat ID 未配置' };
@@ -102,8 +115,8 @@ export class TelegramNotifier {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload),
         timeoutMs: 12000,
-        allowLoopback: loopbackAllowed(),
-        allowedOrigins: allowedTelegramOrigins(),
+        allowLoopback: effLoopback,
+        allowedOrigins,
         codes: TG_URL_CODES
       });
       if (res.text == null) {

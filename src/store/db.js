@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FALLBACK_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
-const FALLBACK_GPT_UPSTREAM_URL = 'https://kcgpt.vpss.eu.cc';
+const FALLBACK_UPSTREAM_URL = '';
+const FALLBACK_GPT_UPSTREAM_URL = '';
 
 function loadPackagedDefaults() {
   const file = path.join(APP_ROOT, 'default-config.json');
@@ -20,14 +21,14 @@ function loadPackagedDefaults() {
 
 export function resolveDefaultUpstreamUrl() {
   const packaged = loadPackagedDefaults();
-  const raw = String(process.env.UPSTREAM_URL || packaged.upstreamUrl || FALLBACK_UPSTREAM_URL).trim();
-  return raw.replace(/\/+$/, '') || FALLBACK_UPSTREAM_URL;
+  const raw = String(packaged.upstreamUrl || '').trim();
+  return raw.replace(/\/+$/, '');
 }
 
 export function resolveDefaultGptUpstreamUrl() {
   const packaged = loadPackagedDefaults();
-  const raw = String(process.env.GPT_UPSTREAM_URL || packaged.gptUpstreamUrl || FALLBACK_GPT_UPSTREAM_URL).trim();
-  return raw.replace(/\/+$/, '') || FALLBACK_GPT_UPSTREAM_URL;
+  const raw = String(packaged.gptUpstreamUrl || '').trim();
+  return raw.replace(/\/+$/, '');
 }
 import {
   resolveMasterKey,
@@ -48,7 +49,11 @@ import {
   generateBackupCodes
 } from '../utils/totp.js';
 import { generateQrSvg } from '../utils/qrcode.js';
-import { inspectUpstreamUrl, inspectGptUpstreamUrl, loopbackAllowed } from '../utils/safe-url.js';
+import {
+  inspectUpstreamUrl,
+  inspectGptUpstreamUrl,
+  parseOriginAllowlist
+} from '../utils/safe-url.js';
 import { inspectTelegramApiBase, normalizeBotToken } from '../services/telegram.js';
 
 const DEFAULT_PLANS = [
@@ -267,8 +272,74 @@ function nowIso() {
   return new Date().toISOString();
 }
 
-function resolveAdminSessionTtlMs() {
-  const raw = Number(process.env.ADMIN_SESSION_TTL_HOURS);
+const DEFAULT_TRUST_PROXY = 'loopback, linklocal, uniquelocal';
+const TRUST_PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+export function normalizeTrustProxySetting(raw, { strict = false } = {}) {
+  if (raw === undefined || raw === null) return DEFAULT_TRUST_PROXY;
+  if (typeof raw === 'boolean') return raw ? 'true' : 'false';
+  const text = String(raw).trim();
+  if (!text) return DEFAULT_TRUST_PROXY;
+  if (text.length > 200 || /[\u0000-\u001f\u007f]/.test(text)) {
+    if (strict) {
+      const err = new Error('反向代理信任配置格式无效');
+      err.code = 'TRUST_PROXY_INVALID';
+      err.status = 400;
+      throw err;
+    }
+    return DEFAULT_TRUST_PROXY;
+  }
+  const lower = text.toLowerCase();
+  if (lower === 'true' || lower === 'false') return lower;
+  if (/^\d+$/.test(text)) {
+    const hops = Number(text);
+    if (hops >= 0 && hops <= 10) return String(hops);
+    if (strict) {
+      const err = new Error('反向代理信任层数需在 0 到 10 之间');
+      err.code = 'TRUST_PROXY_INVALID';
+      err.status = 400;
+      throw err;
+    }
+    return DEFAULT_TRUST_PROXY;
+  }
+  const parts = text.split(',').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return DEFAULT_TRUST_PROXY;
+  const normalized = [];
+  for (const part of parts) {
+    const pLower = part.toLowerCase();
+    if (TRUST_PROXY_KEYWORDS.has(pLower)) {
+      normalized.push(pLower);
+      continue;
+    }
+    const [ipPart, maskPart] = part.split('/');
+    const ipVer = net.isIP(ipPart);
+    const maskValid = maskPart === undefined
+      || (/^\d+$/.test(maskPart) && Number(maskPart) >= 0 && Number(maskPart) <= (ipVer === 6 ? 128 : 32));
+    if (ipVer && maskValid) {
+      normalized.push(maskPart === undefined ? ipPart : `${ipPart}/${maskPart}`);
+      continue;
+    }
+    if (strict) {
+      const err = new Error(`反向代理信任配置包含无效项：${part}（支持 false、true、0-10、loopback/linklocal/uniquelocal 或 IP/CIDR）`);
+      err.code = 'TRUST_PROXY_INVALID';
+      err.status = 400;
+      throw err;
+    }
+    return DEFAULT_TRUST_PROXY;
+  }
+  return normalized.join(', ');
+}
+
+export function resolveExpressTrustProxy(raw) {
+  const normalized = normalizeTrustProxySetting(raw, { strict: false });
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  if (/^\d+$/.test(normalized)) return Number(normalized);
+  return normalized;
+}
+
+function resolveAdminSessionTtlMs(rawHours) {
+  const raw = Number(rawHours);
   const hours = Number.isFinite(raw) && raw > 0 ? Math.min(168, Math.max(1, raw)) : 12;
   return Math.round(hours * 60 * 60 * 1000);
 }
@@ -277,7 +348,7 @@ function defaultState() {
   const ts = nowIso();
   const packaged = loadPackagedDefaults();
   const resolvedUpstream = resolveDefaultUpstreamUrl();
-  const defaultExtDownload = String(packaged.extensionDownloadUrl || `${resolvedUpstream}/api/user/extension/download`).trim();
+  const defaultExtDownload = String(packaged.extensionDownloadUrl || (resolvedUpstream ? `${resolvedUpstream}/api/user/extension/download` : '')).trim();
   return {
     version: 1,
     admin: null,
@@ -286,13 +357,13 @@ function defaultState() {
     settings: {
       siteName: String(packaged.siteName || 'Gemini AI 自助兑换中心').trim(),
       siteSubtitle: 'Google AI Pro / Ultra 专属 CDK 一键自动开通',
-      siteUrl: process.env.SITE_URL || '',
+      siteUrl: String(packaged.siteUrl || '').trim(),
       announcement: '支持插件一键授权或粘贴 Cookie 自动开通，全程一单一会话，安全无密。',
       supportContact: String(packaged.supportContact || '').trim(),
       extensionDownloadUrl: defaultExtDownload,
       maintenanceMode: false,
       maintenanceMessage: '系统维护升级中，请稍后再试。',
-      upstreamMode: (process.env.UPSTREAM_MODE || packaged.upstreamMode) === 'panel_local' ? 'panel_local' : 'platform_v1',
+      upstreamMode: packaged.upstreamMode === 'panel_local' ? 'panel_local' : 'platform_v1',
       upstreamUrl: resolvedUpstream,
       upstreamApiKeyEnc: '',
       gptUpstreamUrl: resolveDefaultGptUpstreamUrl(),
@@ -304,6 +375,16 @@ function defaultState() {
       cloudLoginEnabled: false,
       pollIntervalMs: 3000,
       orderTimeoutSec: 360,
+      adminSessionTtlHours: 12,
+      maxEmailFailures: 5,
+      maxCdkAutoRefunds: 3,
+      cdkRetryCooldownMs: 15000,
+      portalHeartbeatEnabled: true,
+      trustProxy: DEFAULT_TRUST_PROXY,
+      allowLoopbackUpstream: false,
+      upstreamHostAllowlist: [],
+      gptUpstreamHostAllowlist: [],
+      tgApiBaseAllowlist: [],
       cardStrategy: 'least_used', // least_used | round_robin | fill_first
       cardRoundRobinIdx: 0,
       autoRefundCdkOnFail: true,
@@ -376,32 +457,25 @@ export class PortalDb {
   _ensureBootstrap() {
     let changed = false;
     if (!this.state.admin) {
-      const username = String(process.env.ADMIN_USER || 'admin').trim() || 'admin';
       const envPass = String(process.env.ADMIN_PASS || '').trim();
-      const password = envPass || crypto.randomBytes(9).toString('base64url');
-      this.state.admin = {
-        username,
-        passwordHash: hashPassword(password),
-        totpEnabled: false,
-        totpSecretEnc: '',
-        pendingTotpSecretEnc: '',
-        backupCodeHashes: [],
-        createdAt: nowIso(),
-        updatedAt: nowIso()
-      };
-      this.bootstrapAdminInfo = { username, password, fromEnv: Boolean(envPass) };
-      changed = true;
-    }
-    if (process.env.UPSTREAM_API_KEY && !this.state.settings.upstreamApiKeyEnc) {
-      this.state.settings.upstreamApiKeyEnc = encryptSecret(process.env.UPSTREAM_API_KEY.trim(), this.masterKey);
-      changed = true;
+      if (envPass) {
+        const username = String(process.env.ADMIN_USER || 'admin').trim() || 'admin';
+        this.state.admin = {
+          username,
+          passwordHash: hashPassword(envPass),
+          totpEnabled: false,
+          totpSecretEnc: '',
+          pendingTotpSecretEnc: '',
+          backupCodeHashes: [],
+          createdAt: nowIso(),
+          updatedAt: nowIso()
+        };
+        this.bootstrapAdminInfo = { username, password: envPass, fromEnv: true };
+        changed = true;
+      }
     }
     if (!this.state.settings.upstreamUrl) {
       this.state.settings.upstreamUrl = resolveDefaultUpstreamUrl();
-      changed = true;
-    }
-    if (process.env.GPT_CARD_KEY && !this.state.settings.gptCardKeyEnc) {
-      this.state.settings.gptCardKeyEnc = encryptSecret(process.env.GPT_CARD_KEY.trim(), this.masterKey);
       changed = true;
     }
     if (!this.state.settings.gptUpstreamUrl) {
@@ -441,6 +515,55 @@ export class PortalDb {
 
   getBootstrapAdmin() {
     return this.bootstrapAdminInfo;
+  }
+
+  isInitialized() {
+    return Boolean(this.state.admin && this.state.admin.passwordHash);
+  }
+
+  initializeSetup({ username, password, settings = {} } = {}) {
+    if (this.isInitialized()) {
+      return { error: 'ALREADY_INITIALIZED' };
+    }
+    const cleanUser = String(username || 'admin').trim();
+    if (cleanUser.length < 3 || cleanUser.length > 32 || !/^[A-Za-z0-9._-]+$/.test(cleanUser)) {
+      return { error: 'INVALID_USERNAME' };
+    }
+    const cleanPass = String(password || '');
+    if (cleanPass.length < 8 || cleanPass.length > 128) {
+      return { error: 'PASSWORD_TOO_SHORT' };
+    }
+    const allowedInitialKeys = [
+      'siteName', 'siteSubtitle', 'siteUrl', 'supportContact', 'extensionDownloadUrl',
+      'upstreamMode', 'upstreamUrl', 'upstreamApiKey', 'gptUpstreamUrl', 'gptCardKey',
+      'allowLoopbackUpstream', 'trustProxy'
+    ];
+    const initialPatch = {};
+    if (settings && typeof settings === 'object') {
+      for (const k of allowedInitialKeys) {
+        if (settings[k] !== undefined) initialPatch[k] = settings[k];
+      }
+    }
+    // 先校验全部可选业务配置，避免管理员创建成功但配置失败导致半初始化状态
+    const validated = this._prepareSettingsUpdate(initialPatch);
+    const ts = nowIso();
+    this.state.admin = {
+      username: cleanUser,
+      passwordHash: hashPassword(cleanPass),
+      totpEnabled: false,
+      totpSecretEnc: '',
+      pendingTotpSecretEnc: '',
+      backupCodeHashes: [],
+      createdAt: ts,
+      updatedAt: ts
+    };
+    this._commitPreparedSettings(validated);
+    this.save();
+    return {
+      ok: true,
+      admin: this.getAdminProfile(),
+      settings: this.getSanitizedSettings()
+    };
   }
 
   getInstanceId() {
@@ -503,6 +626,18 @@ export class PortalDb {
       cloudLoginEnabled: Boolean(s.cloudLoginEnabled),
       pollIntervalMs: s.pollIntervalMs,
       orderTimeoutSec: s.orderTimeoutSec,
+      adminSessionTtlHours: Math.round(resolveAdminSessionTtlMs(s.adminSessionTtlHours) / (60 * 60 * 1000)),
+      maxEmailFailures: Math.min(100, Math.max(2, Number(s.maxEmailFailures ?? 5) || 5)),
+      maxCdkAutoRefunds: Math.min(50, Math.max(1, Number(s.maxCdkAutoRefunds ?? 3) || 3)),
+      cdkRetryCooldownMs: Number.isFinite(Number(s.cdkRetryCooldownMs)) && Number(s.cdkRetryCooldownMs) >= 0
+        ? Math.min(600000, Math.round(Number(s.cdkRetryCooldownMs)))
+        : 15000,
+      portalHeartbeatEnabled: s.portalHeartbeatEnabled !== false,
+      trustProxy: normalizeTrustProxySetting(s.trustProxy, { strict: false }),
+      allowLoopbackUpstream: Boolean(s.allowLoopbackUpstream),
+      upstreamHostAllowlist: Array.isArray(s.upstreamHostAllowlist) ? s.upstreamHostAllowlist : [],
+      gptUpstreamHostAllowlist: Array.isArray(s.gptUpstreamHostAllowlist) ? s.gptUpstreamHostAllowlist : [],
+      tgApiBaseAllowlist: Array.isArray(s.tgApiBaseAllowlist) ? s.tgApiBaseAllowlist : [],
       cardStrategy: s.cardStrategy,
       autoRefundCdkOnFail: Boolean(s.autoRefundCdkOnFail),
       autoDeclineCardOnPaymentDeclined: Boolean(s.autoDeclineCardOnPaymentDeclined),
@@ -514,7 +649,12 @@ export class PortalDb {
       tgChatId: s.tgChatId,
       tgThreadId: s.tgThreadId,
       tgApiBase: s.tgApiBase,
-      tgEvents: { ...s.tgEvents }
+      tgEvents: { ...s.tgEvents },
+      configured: {
+        upstream: Boolean((s.upstreamUrl || resolveDefaultUpstreamUrl()) && rawKey),
+        gpt: Boolean((s.gptUpstreamUrl || resolveDefaultGptUpstreamUrl()) && rawGptKey),
+        telegram: Boolean(s.tgEnabled && rawTg && s.tgChatId)
+      }
     };
   }
 
@@ -535,36 +675,87 @@ export class PortalDb {
     };
   }
 
-  updateSettings(patch = {}) {
-    if (typeof patch.upstreamUrl === 'string' && patch.upstreamUrl.trim()) {
-      const checked = inspectUpstreamUrl(patch.upstreamUrl.trim(), { allowLoopback: loopbackAllowed() });
+  _prepareSettingsUpdate(rawPatch = {}) {
+    const s = this.state.settings;
+    let patch = { ...(rawPatch || {}) };
+
+    const nextAllowLoopback = typeof patch.allowLoopbackUpstream === 'boolean'
+      ? patch.allowLoopbackUpstream
+      : Boolean(s.allowLoopbackUpstream);
+    const nextUpstreamAllowlist = patch.upstreamHostAllowlist !== undefined
+      ? parseOriginAllowlist(patch.upstreamHostAllowlist, { strict: true, label: 'Gemini 上游域名白名单' })
+      : (Array.isArray(s.upstreamHostAllowlist) ? s.upstreamHostAllowlist : []);
+    const nextGptAllowlist = patch.gptUpstreamHostAllowlist !== undefined
+      ? parseOriginAllowlist(patch.gptUpstreamHostAllowlist, { strict: true, label: 'GPT 上游域名白名单' })
+      : (Array.isArray(s.gptUpstreamHostAllowlist) ? s.gptUpstreamHostAllowlist : []);
+    const nextTgAllowlist = patch.tgApiBaseAllowlist !== undefined
+      ? parseOriginAllowlist(patch.tgApiBaseAllowlist, { strict: true, label: 'Telegram API 域名白名单' })
+      : (Array.isArray(s.tgApiBaseAllowlist) ? s.tgApiBaseAllowlist : []);
+
+    if (patch.trustProxy !== undefined) {
+      patch.trustProxy = normalizeTrustProxySetting(patch.trustProxy, { strict: true });
+    }
+    if (typeof patch.siteUrl === 'string' && patch.siteUrl.trim()) {
+      try {
+        const checked = new URL(patch.siteUrl.trim());
+        if (!['http:', 'https:'].includes(checked.protocol) || checked.username || checked.password || checked.pathname !== '/' || checked.search || checked.hash) {
+          throw new Error('公网访问地址格式无效');
+        }
+        patch.siteUrl = checked.origin;
+      } catch {
+        const err = new Error('公网访问地址格式无效');
+        err.code = 'SITE_URL_INVALID';
+        err.status = 400;
+        throw err;
+      }
+    }
+    const effUpstreamUrl = typeof patch.upstreamUrl === 'string' ? patch.upstreamUrl.trim() : String(s.upstreamUrl || '').trim();
+    const shouldCheckUpstream = (typeof patch.upstreamUrl === 'string' && patch.upstreamUrl.trim())
+      || ((patch.allowLoopbackUpstream !== undefined || patch.upstreamHostAllowlist !== undefined) && Boolean(effUpstreamUrl));
+    if (shouldCheckUpstream) {
+      const checked = inspectUpstreamUrl(effUpstreamUrl, {
+        allowLoopback: nextAllowLoopback,
+        allowlist: nextUpstreamAllowlist
+      });
       if (!checked.ok) {
         const err = new Error(checked.message);
         err.code = checked.error;
         err.status = 400;
         throw err;
       }
-      patch = { ...patch, upstreamUrl: checked.origin };
+      if (typeof patch.upstreamUrl === 'string') patch.upstreamUrl = checked.origin;
     }
-    if (typeof patch.gptUpstreamUrl === 'string' && patch.gptUpstreamUrl.trim()) {
-      const checked = inspectGptUpstreamUrl(patch.gptUpstreamUrl.trim(), { allowLoopback: loopbackAllowed() });
+    const effGptUrl = typeof patch.gptUpstreamUrl === 'string' ? patch.gptUpstreamUrl.trim() : String(s.gptUpstreamUrl || '').trim();
+    const shouldCheckGpt = (typeof patch.gptUpstreamUrl === 'string' && patch.gptUpstreamUrl.trim())
+      || ((patch.allowLoopbackUpstream !== undefined || patch.gptUpstreamHostAllowlist !== undefined) && Boolean(effGptUrl));
+    if (shouldCheckGpt) {
+      const checked = inspectGptUpstreamUrl(effGptUrl, {
+        allowLoopback: nextAllowLoopback,
+        allowlist: nextGptAllowlist
+      });
       if (!checked.ok) {
         const err = new Error(`GPT 上游地址无效：${checked.message}`);
         err.code = checked.error;
         err.status = 400;
         throw err;
       }
-      patch = { ...patch, gptUpstreamUrl: checked.origin };
+      if (typeof patch.gptUpstreamUrl === 'string') patch.gptUpstreamUrl = checked.origin;
     }
-    if (typeof patch.tgApiBase === 'string' && patch.tgApiBase.trim()) {
-      const checked = inspectTelegramApiBase(patch.tgApiBase.trim());
+    const effTgBase = typeof patch.tgApiBase === 'string' ? patch.tgApiBase.trim() : String(s.tgApiBase || '').trim();
+    const shouldCheckTg = (typeof patch.tgApiBase === 'string' && patch.tgApiBase.trim())
+      || ((patch.allowLoopbackUpstream !== undefined || patch.tgApiBaseAllowlist !== undefined) && Boolean(effTgBase));
+    if (shouldCheckTg) {
+      const checked = inspectTelegramApiBase(effTgBase, {
+        allowLoopback: nextAllowLoopback,
+        allowlist: nextTgAllowlist
+      });
       if (!checked.ok) {
         const err = new Error(checked.message);
         err.code = checked.error;
         err.status = 400;
         throw err;
       }
-      patch = { ...patch, tgApiBase: checked.origin };
+      if (typeof patch.tgApiBase === 'string') patch.tgApiBase = checked.origin;
     }
     if (typeof patch.tgBotToken === 'string' && patch.tgBotToken.trim() && !patch.tgBotToken.includes('••••')) {
       const token = normalizeBotToken(patch.tgBotToken);
@@ -574,8 +765,17 @@ export class PortalDb {
         err.status = 400;
         throw err;
       }
-      patch = { ...patch, tgBotToken: token };
+      patch.tgBotToken = token;
     }
+    return {
+      patch,
+      nextUpstreamAllowlist,
+      nextGptAllowlist,
+      nextTgAllowlist
+    };
+  }
+
+  _commitPreparedSettings({ patch, nextUpstreamAllowlist, nextGptAllowlist, nextTgAllowlist }) {
     const s = this.state.settings;
     const strFields = [
       'siteName', 'siteSubtitle', 'siteUrl', 'announcement', 'supportContact',
@@ -631,15 +831,53 @@ export class PortalDb {
     if (['least_used', 'round_robin', 'fill_first'].includes(patch.cardStrategy)) {
       s.cardStrategy = patch.cardStrategy;
     }
-    const boolFields = ['maintenanceMode', 'autoRefundCdkOnFail', 'autoDeclineCardOnPaymentDeclined', 'tgEnabled', 'pauseOnRegionLock', 'extensionOnlyAuth', 'cloudLoginEnabled'];
+    const boolFields = [
+      'maintenanceMode',
+      'autoRefundCdkOnFail',
+      'autoDeclineCardOnPaymentDeclined',
+      'tgEnabled',
+      'pauseOnRegionLock',
+      'extensionOnlyAuth',
+      'cloudLoginEnabled',
+      'portalHeartbeatEnabled',
+      'allowLoopbackUpstream'
+    ];
     for (const f of boolFields) {
       if (typeof patch[f] === 'boolean') s[f] = patch[f];
+    }
+    if (patch.trustProxy !== undefined) {
+      s.trustProxy = patch.trustProxy;
+    }
+    if (patch.upstreamHostAllowlist !== undefined) {
+      s.upstreamHostAllowlist = nextUpstreamAllowlist;
+    }
+    if (patch.gptUpstreamHostAllowlist !== undefined) {
+      s.gptUpstreamHostAllowlist = nextGptAllowlist;
+    }
+    if (patch.tgApiBaseAllowlist !== undefined) {
+      s.tgApiBaseAllowlist = nextTgAllowlist;
     }
     if (patch.pollIntervalMs !== undefined) {
       s.pollIntervalMs = Math.max(1500, Math.min(30000, Number(patch.pollIntervalMs) || 3000));
     }
     if (patch.orderTimeoutSec !== undefined) {
       s.orderTimeoutSec = Math.max(60, Math.min(1800, Number(patch.orderTimeoutSec) || 360));
+    }
+    if (patch.adminSessionTtlHours !== undefined) {
+      const hours = Number(patch.adminSessionTtlHours);
+      s.adminSessionTtlHours = Number.isFinite(hours) && hours > 0 ? Math.min(168, Math.max(1, Math.round(hours))) : 12;
+    }
+    if (patch.maxEmailFailures !== undefined) {
+      const v = Number(patch.maxEmailFailures);
+      s.maxEmailFailures = Number.isFinite(v) ? Math.min(100, Math.max(2, Math.round(v))) : 5;
+    }
+    if (patch.maxCdkAutoRefunds !== undefined) {
+      const v = Number(patch.maxCdkAutoRefunds);
+      s.maxCdkAutoRefunds = Number.isFinite(v) ? Math.min(50, Math.max(1, Math.round(v))) : 3;
+    }
+    if (patch.cdkRetryCooldownMs !== undefined) {
+      const v = Number(patch.cdkRetryCooldownMs);
+      s.cdkRetryCooldownMs = Number.isFinite(v) && v >= 0 ? Math.min(600000, Math.round(v)) : 15000;
     }
     if (patch.lowCardThreshold !== undefined) {
       s.lowCardThreshold = Math.max(0, Math.min(1000, Number(patch.lowCardThreshold) || 0));
@@ -652,6 +890,11 @@ export class PortalDb {
         if (typeof patch.tgEvents[k] === 'boolean') s.tgEvents[k] = patch.tgEvents[k];
       }
     }
+  }
+
+  updateSettings(patch = {}) {
+    const prepared = this._prepareSettingsUpdate(patch);
+    this._commitPreparedSettings(prepared);
     this.save();
     return this.getSanitizedSettings();
   }
@@ -659,6 +902,7 @@ export class PortalDb {
   // ---------------- Admin Auth & 2FA ----------------
   getAdminProfile() {
     const a = this.state.admin;
+    if (!a) return null;
     const now = Date.now();
     const activeSessions = (this.state.adminSessions || []).filter((s) => s.expiresAt > now).length;
     return {
@@ -666,13 +910,14 @@ export class PortalDb {
       totpEnabled: Boolean(a.totpEnabled),
       backupCodesRemaining: Array.isArray(a.backupCodeHashes) ? a.backupCodeHashes.length : 0,
       activeSessions,
-      sessionTtlHours: Math.round(resolveAdminSessionTtlMs() / (60 * 60 * 1000)),
+      sessionTtlHours: Math.round(resolveAdminSessionTtlMs(this.state.settings.adminSessionTtlHours) / (60 * 60 * 1000)),
       updatedAt: a.updatedAt
     };
   }
 
   authenticateAdminPassword(username, password) {
     const a = this.state.admin;
+    if (!a) return { ok: false, error: 'SETUP_REQUIRED' };
     const userMatch = String(username || '').trim() === a.username;
     const passMatch = verifyPassword(String(password || ''), a.passwordHash);
     if (!userMatch || !passMatch) {
@@ -693,12 +938,13 @@ export class PortalDb {
   }
 
   verifyAdmin2faLogin(tempToken, code) {
+    const a = this.state.admin;
+    if (!a) return { ok: false, error: 'SETUP_REQUIRED' };
     this._pruneSessions();
     const hash = sha256Hex(tempToken);
     const idx = this.state.pending2fa.findIndex((p) => p.tokenHash === hash && p.expiresAt > Date.now());
     if (idx < 0) return { ok: false, error: 'TWO_FA_SESSION_EXPIRED' };
 
-    const a = this.state.admin;
     const secret = decryptSecret(a.totpSecretEnc, this.masterKey);
     const clean = String(code || '').trim().toUpperCase();
     let verified = false;
@@ -723,9 +969,10 @@ export class PortalDb {
   }
 
   createAdminSession({ ip = '', ua = '' } = {}) {
+    if (!this.state.admin) throw new Error('SETUP_REQUIRED');
     this._pruneSessions();
     const token = randomToken(32);
-    const ttlMs = resolveAdminSessionTtlMs();
+    const ttlMs = resolveAdminSessionTtlMs(this.state.settings.adminSessionTtlHours);
     const expiresAt = Date.now() + ttlMs;
     this.state.adminSessions.push({
       tokenHash: sha256Hex(token),
@@ -740,7 +987,7 @@ export class PortalDb {
   }
 
   verifyAdminSession(token) {
-    if (!token) return null;
+    if (!token || !this.state.admin) return null;
     const hash = sha256Hex(token);
     const s = this.state.adminSessions.find((item) => item.tokenHash === hash && item.expiresAt > Date.now());
     return s ? this.getAdminProfile() : null;
@@ -772,6 +1019,7 @@ export class PortalDb {
 
   changeAdminPassword(oldPassword, newPassword, newUsername) {
     const a = this.state.admin;
+    if (!a) return { error: 'SETUP_REQUIRED' };
     if (!verifyPassword(String(oldPassword || ''), a.passwordHash)) {
       return { error: 'OLD_PASSWORD_WRONG' };
     }
@@ -792,6 +1040,7 @@ export class PortalDb {
 
   beginTotpSetup() {
     const a = this.state.admin;
+    if (!a) return { error: 'SETUP_REQUIRED' };
     const secret = generateTotpSecret(20);
     a.pendingTotpSecretEnc = encryptSecret(secret, this.masterKey);
     this.save();
@@ -806,6 +1055,7 @@ export class PortalDb {
 
   confirmTotpSetup(code) {
     const a = this.state.admin;
+    if (!a) return { error: 'SETUP_REQUIRED' };
     const pending = decryptSecret(a.pendingTotpSecretEnc, this.masterKey);
     if (!pending) return { error: 'NO_PENDING_TOTP' };
     if (!verifyTotpToken(pending, code)) return { error: 'INVALID_TWO_FA_CODE' };
@@ -821,6 +1071,7 @@ export class PortalDb {
 
   disableTotp(password, code) {
     const a = this.state.admin;
+    if (!a) return { error: 'SETUP_REQUIRED' };
     if (!verifyPassword(String(password || ''), a.passwordHash)) {
       return { error: 'INVALID_PASSWORD' };
     }
@@ -842,6 +1093,7 @@ export class PortalDb {
 
   regenerateBackupCodes(code) {
     const a = this.state.admin;
+    if (!a) return { error: 'SETUP_REQUIRED' };
     if (!a.totpEnabled) return { error: 'TOTP_NOT_ENABLED' };
     const secret = decryptSecret(a.totpSecretEnc, this.masterKey);
     if (!verifyTotpToken(secret, code)) return { error: 'INVALID_TWO_FA_CODE' };

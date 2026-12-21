@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseBatchCards } from '../utils/card.js';
 import { toPublicUpstreamTestResult } from '../services/upstream.js';
 import { applyUpdateBundle } from '../services/updater.js';
+import { allowedUpstreamOrigins, safeUpstreamRequest } from '../utils/safe-url.js';
 
 const DEFAULT_APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -57,7 +58,19 @@ function clearAdminCookie(res) {
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
-export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegram, redeemService, appRoot = DEFAULT_APP_ROOT, onSelfRestart = null, getSelfRestart = null }) {
+export function mountAdminRoutes({
+  app,
+  db,
+  upstream,
+  gptUpstream = null,
+  telegram,
+  redeemService,
+  appRoot = DEFAULT_APP_ROOT,
+  onSelfRestart = null,
+  getSelfRestart = null,
+  onSettingsUpdated = null,
+  getRuntimeInfo = null
+}) {
   // 简单登录限流（单 IP 15 分钟内最多 20 次尝试）
   const loginAttempts = new Map();
   function checkLoginRateLimit(req, res, next) {
@@ -86,8 +99,63 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
     return next();
   }
 
+  // ---------- First-Time Frontend Setup ----------
+  app.get('/api/admin/setup/status', (_req, res) => {
+    return res.json({ ok: true, initialized: db.isInitialized() });
+  });
+
+  app.post('/api/admin/setup/init', checkLoginRateLimit, express.json({ limit: '32kb' }), (req, res) => {
+    if (db.isInitialized()) {
+      return res.status(409).json({
+        ok: false,
+        error: 'ALREADY_INITIALIZED',
+        message: '系统已完成初始化，请直接登录后台'
+      });
+    }
+    try {
+      const { username, password, settings } = req.body ?? {};
+      const result = db.initializeSetup({ username, password, settings });
+      if (result.error) {
+        const msgMap = {
+          ALREADY_INITIALIZED: '系统已完成初始化，请直接登录后台',
+          INVALID_USERNAME: '管理员用户名需为 3-32 位字母、数字或 ._- 组合',
+          PASSWORD_TOO_SHORT: '管理员密码长度需为 8-128 位'
+        };
+        const status = result.error === 'ALREADY_INITIALIZED' ? 409 : 400;
+        return res.status(status).json({
+          ok: false,
+          error: result.error,
+          message: msgMap[result.error] || result.error
+        });
+      }
+      onSettingsUpdated?.(result.settings);
+      const ip = req.ip || req.socket?.remoteAddress || '';
+      const ua = req.get('user-agent') || '';
+      const sess = db.createAdminSession({ ip, ua });
+      setAdminCookie(res, sess.token, req, sess.ttlSec);
+      return res.status(201).json({
+        ok: true,
+        admin: db.getAdminProfile(),
+        settings: result.settings,
+        runtime: getRuntimeInfo?.() || null
+      });
+    } catch (err) {
+      if (err?.status === 400) {
+        return res.status(400).json({ ok: false, error: err.code || 'SETTINGS_INVALID', message: err.message });
+      }
+      throw err;
+    }
+  });
+
   // ---------- Auth & 2FA ----------
   app.post('/api/admin/auth/login', checkLoginRateLimit, express.json({ limit: '16kb' }), (req, res) => {
+    if (!db.isInitialized()) {
+      return res.status(403).json({
+        ok: false,
+        error: 'SETUP_REQUIRED',
+        message: '系统尚未初始化，请先完成首次前端配置向导'
+      });
+    }
     const { username, password } = req.body ?? {};
     const auth = db.authenticateAdminPassword(username, password);
     if (!auth.ok) {
@@ -105,6 +173,13 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
   });
 
   app.post('/api/admin/auth/verify-2fa', checkLoginRateLimit, express.json({ limit: '8kb' }), (req, res) => {
+    if (!db.isInitialized()) {
+      return res.status(403).json({
+        ok: false,
+        error: 'SETUP_REQUIRED',
+        message: '系统尚未初始化，请先完成首次前端配置向导'
+      });
+    }
     const { tempToken, code } = req.body ?? {};
     const verified = db.verifyAdmin2faLogin(tempToken, code);
     if (!verified.ok) {
@@ -182,10 +257,18 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
 
   // ---------- Overview ----------
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    const s = db.getSanitizedSettings();
     return res.json({
       stats: db.getDashboardStats(),
       recentOrders: db.listOrders({ limit: 10 }),
-      admin: db.getAdminProfile()
+      admin: db.getAdminProfile(),
+      setupSummary: {
+        upstreamConfigured: Boolean(s.configured?.upstream),
+        gptConfigured: Boolean(s.configured?.gpt),
+        telegramConfigured: Boolean(s.configured?.telegram),
+        hasUpstreamUrl: Boolean(s.upstreamUrl),
+        hasUpstreamApiKey: Boolean(s.hasUpstreamApiKey)
+      }
     });
   });
 
@@ -524,16 +607,23 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
 
   // ---------- Settings, Upstream Test & TG ----------
   app.get('/api/admin/settings', requireAdmin, (_req, res) => {
-    return res.json({ settings: db.getSanitizedSettings() });
+    return res.json({
+      settings: db.getSanitizedSettings(),
+      runtime: getRuntimeInfo?.() || null
+    });
   });
 
   app.put('/api/admin/settings', requireAdmin, express.json({ limit: '32kb' }), (req, res) => {
     try {
       const settings = db.updateSettings(req.body ?? {});
-      return res.json({ settings });
+      onSettingsUpdated?.(settings);
+      return res.json({
+        settings,
+        runtime: getRuntimeInfo?.() || null
+      });
     } catch (err) {
       if (err?.status === 400) {
-        return res.status(400).json({ ok: false, error: err.code || 'UPSTREAM_URL_BLOCKED', message: err.message });
+        return res.status(400).json({ ok: false, error: err.code || 'SETTINGS_INVALID', message: err.message });
       }
       throw err;
     }
@@ -552,17 +642,22 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
       });
     }
     try {
-      const resp = await fetch(`${baseUrl}/api/public/cdk-portal/version`, {
+      const resp = await safeUpstreamRequest(baseUrl, '/api/public/cdk-portal/version', {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000)
+        timeoutMs: 8000,
+        allowLoopback: Boolean(raw.allowLoopbackUpstream),
+        allowedOrigins: allowedUpstreamOrigins(raw.upstreamHostAllowlist)
       });
-      const data = await resp.json().catch(() => null);
+      let data = null;
+      if (resp.text) {
+        try { data = JSON.parse(resp.text); } catch { data = null; }
+      }
       if (!resp.ok || !data?.version) {
         return res.status(502).json({
           ok: false,
-          error: 'UPDATE_CHECK_FAILED',
+          error: resp.error || 'UPDATE_CHECK_FAILED',
           currentVersion: PORTAL_VERSION,
-          message: `无法从官网获取版本信息（HTTP ${resp.status}）`
+          message: resp.message || `无法从官网获取版本信息（HTTP ${resp.status}）`
         });
       }
       const latestVersion = String(data.version).replace(/^v/i, '');
@@ -600,7 +695,7 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
       return res.status(400).json({
         ok: false,
         error: 'UPSTREAM_KEY_REQUIRED',
-        message: '请先在「系统与 2FA」中配置上游主站地址与 API Key 后再使用一键更新'
+        message: '请先在「环境与 2FA」中配置上游主站地址与 API Key 后再使用一键更新'
       });
     }
     updateInProgress = true;
@@ -654,10 +749,16 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
     if (typeof suppliedKey === 'string' && suppliedKey.trim() && !suppliedKey.includes('••••')) {
       override.upstreamApiKey = suppliedKey.trim();
     }
+    if (typeof req.body?.allowLoopbackUpstream === 'boolean') {
+      override.allowLoopbackUpstream = req.body.allowLoopbackUpstream;
+    }
+    if (req.body?.upstreamHostAllowlist !== undefined) {
+      override.upstreamHostAllowlist = req.body.upstreamHostAllowlist;
+    }
     const result = await upstream.testConnection(override);
     const body = toPublicUpstreamTestResult(result);
     if (!body.ok) {
-      const status = body.error === 'UPSTREAM_URL_BLOCKED' || body.error === 'UPSTREAM_URL_INVALID' ? 400 : 502;
+      const status = ['UPSTREAM_NOT_CONFIGURED', 'UPSTREAM_URL_BLOCKED', 'UPSTREAM_URL_INVALID'].includes(body.error) ? 400 : 502;
       return res.status(status).json(body);
     }
     return res.json(body);
@@ -675,9 +776,20 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
     if (typeof suppliedKey === 'string' && suppliedKey.trim() && !suppliedKey.includes('••••')) {
       override.gptCardKey = suppliedKey.trim();
     }
+    if (typeof req.body?.allowLoopbackUpstream === 'boolean') {
+      override.allowLoopbackUpstream = req.body.allowLoopbackUpstream;
+    }
+    if (req.body?.gptUpstreamHostAllowlist !== undefined) {
+      override.gptUpstreamHostAllowlist = req.body.gptUpstreamHostAllowlist;
+    }
     const result = await gptUpstream.inspectCard(override);
     if (!result.ok) {
-      const status = result.error === 'UPSTREAM_URL_BLOCKED' || result.error === 'UPSTREAM_URL_INVALID' || result.error === 'GPT_CARD_KEY_MISSING'
+      const status = [
+        'GPT_UPSTREAM_NOT_CONFIGURED',
+        'UPSTREAM_URL_BLOCKED',
+        'UPSTREAM_URL_INVALID',
+        'GPT_CARD_KEY_MISSING'
+      ].includes(result.error)
         ? 400
         : 502;
       return res.status(status).json({
@@ -702,6 +814,8 @@ export function mountAdminRoutes({ app, db, upstream, gptUpstream = null, telegr
       chatId,
       threadId,
       apiBase,
+      allowLoopback: typeof req.body?.allowLoopbackUpstream === 'boolean' ? req.body.allowLoopbackUpstream : undefined,
+      allowlist: req.body?.tgApiBaseAllowlist !== undefined ? req.body.tgApiBaseAllowlist : undefined,
       event: 'test',
       text: `<b>[${raw.siteName}]</b>\n🔔 Telegram 机器人通知测试成功！\n时间：<code>${new Date().toLocaleString('zh-CN', { hour12: false })}</code>`
     });

@@ -1,18 +1,29 @@
 Google AI 订阅开通平台 · CDK 自助兑换中心 — Docker 一键部署指南
 ====================================================
-自动预置上游主站：https://gemini.vpss.eu.cc
-默认监听端口：3800
-初始管理员账号：admin
-初始管理员密码：首次启动自动生成（请查看 docker compose logs）
+业务与运行环境：首次启动后直接访问 /admin 通过前端界面配置
+默认监听端口：10007
+管理员账号：首次打开 /admin 通过前端初始化向导自行创建
 打包时间：2026-12-21T04:07:57.326Z
 
 部署步骤：
 1. 将本压缩包上传至服务器并解压。
 2. 进入解压目录，直接执行：
      docker compose up -d --build
-3. 查看启动日志（若未预置密码，此处会打印初始管理员密码）：
+3. 如需查看运行日志，可执行：
      docker compose logs -f cdk-portal
 4. 访问地址：
-   - 前台 CDK 自助兑换页：http://你的域名或IP:3800/gemini
-   - 后台管理中心：http://你的域名或IP:3800/admin
-5. 登录后台 →「系统与 2FA」：填入主站分配的 API Key（gp_live_...）并开启 2FA 双因素认证即可正式运营。
+   - 前台 CDK 自助兑换页：http://你的域名或IP:10007/gemini
+   - 后台管理中心（首次访问自动进入初始化向导）：http://你的域名或IP:10007/admin
+5. 在后台「环境与 2FA」页面配置上游主站地址、API Key、风控与网络策略，并开启 2FA 双因素认证即可正式运营。
+
+从 Git 仓库一键部署 / 更新
+---------------------------
+项目根目录提供 `deploy.sh`：会校验分支、拉取最新源码、保留 `.env` 与 `data/`、构建并启动 Docker，并轮询 `/health`。它不会在代码层写入业务环境配置。首次启动后直接打开 `/admin` 通过前端初始化向导创建管理员，并在前端配置上游 API、GPT、Telegram、站点、风控阈值与网络安全策略。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yukaijun2001/gemini-recharge/main/deploy.sh -o deploy.sh
+chmod +x deploy.sh
+sudo ./deploy.sh --dir /opt/gemini-recharge
+```
+
+已有 checkout 可直接执行 `/opt/gemini-recharge/deploy.sh`。可选参数：`--repo URL`、`--branch main`、`--dir PATH`、`--keep-backup`、`--no-backup`。

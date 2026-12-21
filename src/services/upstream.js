@@ -1,7 +1,7 @@
 /**
  * 上游主站开放 API 客户端（/api/v1/*，使用 Bearer API Key 鉴权）
  */
-import { inspectUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
+import { allowedUpstreamOrigins, inspectUpstreamUrl, loopbackAllowed, safeUpstreamRequest } from '../utils/safe-url.js';
 
 function upstreamErrorDetail(data, status) {
   const detail = data?.detail || data?.message || (Array.isArray(data?.errors) ? data.errors.join(', ') : '');
@@ -10,6 +10,7 @@ function upstreamErrorDetail(data, status) {
 }
 
 const SAFE_TEST_ERRORS = new Set([
+  'UPSTREAM_NOT_CONFIGURED',
   'UPSTREAM_URL_BLOCKED',
   'UPSTREAM_URL_INVALID',
   'UPSTREAM_REDIRECT_BLOCKED',
@@ -71,9 +72,27 @@ export class UpstreamClient {
   _target(override = {}) {
     const raw = this.db.getRawSettings();
     const baseRaw = String(override.upstreamUrl || raw.upstreamUrl || '').trim();
-    const allowLoopback = loopbackAllowed();
-    const checked = inspectUpstreamUrl(baseRaw, { allowLoopback });
-    const saved = inspectUpstreamUrl(String(raw.upstreamUrl || '').trim(), { allowLoopback });
+    const allowLoopback = override.allowLoopbackUpstream !== undefined
+      ? Boolean(override.allowLoopbackUpstream)
+      : loopbackAllowed(raw);
+    const allowlist = override.upstreamHostAllowlist !== undefined
+      ? override.upstreamHostAllowlist
+      : (raw.upstreamHostAllowlist || []);
+    const allowedOrigins = allowedUpstreamOrigins(allowlist);
+    if (!baseRaw) {
+      return {
+        checked: {
+          ok: false,
+          error: 'UPSTREAM_NOT_CONFIGURED',
+          message: '尚未配置上游主站地址，请先在管理后台「环境与 2FA」页面填写'
+        },
+        apiKey: '',
+        allowLoopback,
+        allowedOrigins
+      };
+    }
+    const checked = inspectUpstreamUrl(baseRaw, { allowLoopback, allowedOrigins });
+    const saved = inspectUpstreamUrl(String(raw.upstreamUrl || '').trim(), { allowLoopback, allowedOrigins });
     const explicitKey = Object.prototype.hasOwnProperty.call(override, 'upstreamApiKey');
     let apiKey = '';
     if (explicitKey) {
@@ -81,11 +100,11 @@ export class UpstreamClient {
     } else if (checked.ok && saved.ok && saved.origin === checked.origin) {
       apiKey = String(raw.upstreamApiKey || '');
     }
-    return { checked, apiKey, allowLoopback };
+    return { checked, apiKey, allowLoopback, allowedOrigins };
   }
 
   async _request(path, { method = 'GET', body = null, timeoutMs = 25000, maxResponseBytes = undefined, override = {} } = {}) {
-    const { checked, apiKey, allowLoopback } = this._target(override);
+    const { checked, apiKey, allowLoopback, allowedOrigins } = this._target(override);
     if (!checked.ok) {
       return { ok: false, status: 0, error: checked.error, message: checked.message, detail: checked.message };
     }
@@ -101,7 +120,8 @@ export class UpstreamClient {
       body: body !== null ? JSON.stringify(body) : null,
       timeoutMs,
       maxResponseBytes,
-      allowLoopback
+      allowLoopback,
+      allowedOrigins
     });
     if (!res.ok && res.text == null) {
       return {

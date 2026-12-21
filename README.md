@@ -39,7 +39,7 @@
 
 ## 上游主站 API 对接
 
-直接对接主站（默认自动预置 `https://gemini.vpss.eu.cc`）的 `/api/v1/*` 接口：
+直接对接管理员在后台配置的上游主站 `/api/v1/*` 接口：
 - 鉴权：`Authorization: Bearer gp_live_xxx`（在主站个人中心「API 对接」生成）
 - 流程：`POST /api/v1/sessions/slot` → 扩展一键授权或手动推送 Cookie → `POST /api/v1/orders`（传入 `plan`, `region`, `regionLockPolicy: "confirm"`, `sessionId`, `sessionToken`, `proxy`, `card`）→ 轮询 `GET /api/v1/orders/:id`；若遇账号支付锁区（`AWAITING_REGION_CONFIRM`），自动卡单通知管理员并通过 `GET/POST /api/v1/orders/:id/region-confirm` 审批放行或取消；若遇发卡行 3DS（`AWAITING_3DS`），管理后台自动代理调用 `GET /api/v1/orders/:id/3ds`、`GET /api/v1/orders/:id/3ds/screenshot?format=base64` 与 `POST /api/v1/orders/:id/3ds/action` 完成人工验证。
 
@@ -49,22 +49,42 @@
 cd cdk-portal
 cp .env.example .env
 
-# 建议先生成固定 32 字节加密主密钥并写入 .env 的 MASTER_KEY
-openssl rand -hex 32
-
-# 编辑 .env，配置 ADMIN_PASS、UPSTREAM_URL、UPSTREAM_API_KEY
+# .env 只保留 HOST / PORT / TZ / DATA_DIR 等容器启动级配置。
+# MASTER_KEY 留空即可，程序会自动生成并保存到 data/.master.key。
+# 管理员与业务/运行环境配置均在前端界面完成，无需修改代码或 .env。
 docker compose up -d --build
 ```
 
-查看首次初始化生成的管理员账号密码（若未在 `.env` 指定 `ADMIN_PASS`）：
+首次启动后直接打开 `/admin`，通过**前端首次初始化向导**创建管理员账号并预设基础环境；进入后台后，可在「环境与 2FA」页面统一配置并热生效全部环境参数：
+- 上游通道与凭据：接入模式、Gemini 上游地址 / API Key、GPT 上游地址 / 卡密
+- 调度、风控与会话：全局默认出口代理、允许切区白名单、卡池调度策略、轮询与超时、同邮箱最大失败熔断、单 CDK 最大自动退回次数、重试冷却时间、管理员会话有效期
+- 站点品牌与前台展示：站点名称、副标题、公告、客服链接、公网访问地址、插件下载地址、维护模式
+- 运行环境与网络安全：Express 反向代理信任规则 (`trust proxy`)、向主站心跳上报开关、本地回环上游放行开关、Gemini / GPT / Telegram API 域名白名单
+- Telegram 通知：独立「TG 通知」页面配置 Bot Token、Chat ID、反代地址与事件开关
 
-```bash
-docker compose logs -f cdk-portal
-```
+所有前端环境配置持久化写入 `data/portal-db.json`，敏感密钥采用 AES-256-GCM 加密保存。
 
 部署完成后访问：
-- 前台兑换页：`http://你的域名或IP:3800/gemini`
-- 管理后台：`http://你的域名或IP:3800/admin`（强烈建议登录后立即开启 2FA）
+- 前台兑换页：`http://你的域名或IP:10007/gemini`
+- 管理后台：`http://你的域名或IP:10007/admin`（强烈建议登录后立即开启 2FA）
+
+### Git 一键部署 / 更新
+
+项目根目录的 `deploy.sh` 会拉取仓库最新源码，保留已有 `.env`、`data/` 和 Compose 覆盖配置，执行 `docker compose up -d --build`，并等待 `/health` 通过。它不会写入业务环境配置；首次部署后直接访问 `/admin` 通过前端初始化向导创建管理员并完成全部环境配置。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yukaijun2001/gemini-recharge/main/deploy.sh -o deploy.sh
+chmod +x deploy.sh
+sudo ./deploy.sh --dir /opt/gemini-recharge
+```
+
+已有安装目录可以重复执行脚本更新：
+
+```bash
+sudo /opt/gemini-recharge/deploy.sh
+```
+
+参数：`--repo URL`、`--branch main`、`--dir PATH`、`--keep-backup`、`--no-backup`。默认仓库为 `https://github.com/yukaijun2001/gemini-recharge.git`。
 
 ## 本地开发与测试
 

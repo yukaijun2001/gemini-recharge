@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "3800:3800"
+      - "${HOST_PORT:-10007}:${PORT:-10007}"
     env_file:
       - path: .env
         required: false
