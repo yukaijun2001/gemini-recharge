@@ -331,7 +331,7 @@
         <div class="page-head">
           <div>
             <h2>卡池管理</h2>
-            <p class="muted">卡号与 CVV 采用 AES-256-GCM 加密存储，列表仅展示脱敏尾号；创建上游订单时按地区与策略自动调度</p>
+            <p class="muted">卡号与 CVV 采用 AES-256-GCM 加密存储，列表仅展示脱敏尾号；一卡一用（每张卡仅使用 1 次，使用后自动禁用）</p>
           </div>
           <div class="inline">
             <button class="btn btn-secondary" id="btn-open-card-batch" type="button">批量导入卡池</button>
@@ -344,9 +344,8 @@
             <select id="card-filter-status" class="input input-sm">
               <option value="">全部状态</option>
               <option value="active">可用</option>
-              <option value="exhausted">已耗尽</option>
+              <option value="disabled">已禁用（含已用1次）</option>
               <option value="declined">拒付停用</option>
-              <option value="disabled">手动停用</option>
             </select>
             <input id="card-filter-country" class="input input-sm" style="max-width:110px;" placeholder="国家/ANY">
             <input id="card-filter-group" class="input input-sm" style="max-width:130px;" placeholder="分组标签">

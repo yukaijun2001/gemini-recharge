@@ -102,7 +102,8 @@ export function validateCardInput(input) {
       postal: String(input?.postal || '').trim(),
       phone: String(input?.phone || '').trim(),
       groupTag: String(input?.groupTag || 'default').trim() || 'default',
-      maxUses: Math.max(1, Math.min(10000, Number(input?.maxUses || 1))),
+      // 一卡一用：卡池中每张卡固定仅可用 1 次，用过 1 次后自动禁用
+      maxUses: 1,
       cooldownSec: Math.max(0, Math.min(86400, Number(input?.cooldownSec || 0))),
       note: String(input?.note || '').trim()
     }
@@ -136,7 +137,8 @@ export function parseBatchCards(rawText, defaults = {}) {
 
     const holder = parts[restStart] || defaults.holder || '';
     const country = (parts[restStart + 1] || defaults.country || 'ANY').toUpperCase();
-    const maxUses = parts[restStart + 2] ? Number(parts[restStart + 2]) : Number(defaults.maxUses || 1);
+    // 保留旧导入列位兼容性（第 6 列为旧次数列），统一固定为一卡一用（1 次）
+    const maxUses = 1;
     const groupTag = parts[restStart + 3] || defaults.groupTag || 'default';
     const note = parts[restStart + 4] || defaults.note || '';
 

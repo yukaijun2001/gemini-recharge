@@ -369,7 +369,7 @@ async function loadOverview() {
     $('overview-stats').innerHTML = [
       { label: '今日 / 累计订单', val: `${s.ordersToday} / ${s.ordersTotal}`, sub: `进行中 ${s.ordersRunning} · 成功率 ${s.successRate}%` },
       { label: '使用模式', val: '个人直用', sub: 'CDK 已禁用 · 登录后直接开通' },
-      { label: '卡池可用卡 / 剩余次数', val: `${s.cardStats.active} 张 / ${s.cardStats.remainingUses} 次`, sub: `耗尽 ${s.cardStats.exhausted} · 拒付 ${s.cardStats.declined}` },
+      { label: '卡池可用卡（一卡一用）', val: `${s.cardStats.active} 张`, sub: `已禁用 ${s.cardStats.disabled} · 拒付 ${s.cardStats.declined}` },
       { label: '启用套餐 / 国家地区', val: `${s.activePlans} / ${s.activeCountries}`, sub: `成功订单 ${s.ordersSuccess} · 失败 ${s.ordersFailed}` }
     ].map((item) => `
       <div class="stat-box">
@@ -1123,28 +1123,35 @@ async function loadCards() {
     const st = res.stats || {};
     $('cards-stats').innerHTML = [
       { label: '卡池总数', val: st.total || 0 },
-      { label: '可用卡数', val: st.active || 0 },
-      { label: '总剩余可用次数', val: st.remainingUses || 0 },
-      { label: '已耗尽 / 拒付停用', val: `${st.exhausted || 0} / ${st.declined || 0}` }
+      { label: '可用卡数（一卡一用）', val: st.active || 0 },
+      { label: '已用 1 次 / 已禁用', val: `${st.usedDisabled || 0} / ${st.disabled || 0}` },
+      { label: '拒付停用', val: st.declined || 0 }
     ].map((x) => `<div class="stat-box"><div class="stat-label">${esc(x.label)}</div><div class="stat-val">${esc(x.val)}</div></div>`).join('');
 
     $('cards-body').innerHTML = appState.cards.length
-      ? appState.cards.map((c) => `<tr>
+      ? appState.cards.map((c) => {
+          const usedDisabledHint = c.status === 'disabled' && Number(c.usedCount || 0) >= 1
+            ? `已用 ${c.usedCount} 次自动禁用${c.note ? ` · ${c.note}` : ''}`
+            : (c.note || '');
+          const statusActionBtn = c.status === 'active'
+            ? `<button class="btn btn-ghost btn-xs" data-card-status="${esc(c.id)}" data-next="disabled">禁用</button>`
+            : (Number(c.usedCount || 0) >= 1
+              ? `<button class="btn btn-secondary btn-xs" data-card-reset="${esc(c.id)}">重置并启用</button>`
+              : `<button class="btn btn-secondary btn-xs" data-card-status="${esc(c.id)}" data-next="active">启用</button>`);
+          return `<tr>
           <td class="mono"><strong>${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}</strong></td>
           <td class="mono">${esc(c.exp)}</td>
           <td class="mono">${esc(c.country)}</td>
           <td class="mono">${esc(c.groupTag)}</td>
-          <td><strong>${esc(c.usedCount)}</strong> / ${esc(c.maxUses)}${c.inUseCount ? ` <span class="muted">(占用${c.inUseCount})</span>` : ''}</td>
+          <td><strong>${esc(c.usedCount)}</strong> / 1${c.inUseCount ? ` <span class="muted">(占用${c.inUseCount})</span>` : ''}</td>
           <td>${esc(c.cooldownSec || 0)}</td>
-          <td class="wrap-cell">${statusPill(c.status)} <span class="muted">${esc(c.lastError || c.note || '')}</span></td>
+          <td class="wrap-cell">${statusPill(c.status)} <span class="muted">${esc(c.lastError || usedDisabledHint)}</span></td>
           <td class="inline">
-            ${c.status === 'active'
-              ? `<button class="btn btn-ghost btn-xs" data-card-status="${esc(c.id)}" data-next="disabled">停用</button>`
-              : `<button class="btn btn-secondary btn-xs" data-card-status="${esc(c.id)}" data-next="active">启用</button>`}
-            <button class="btn btn-ghost btn-xs" data-card-reset="${esc(c.id)}">重置次数</button>
+            ${statusActionBtn}
             <button class="btn btn-danger btn-xs" data-card-del="${esc(c.id)}">删</button>
           </td>
-        </tr>`).join('')
+        </tr>`;
+        }).join('')
       : '<tr><td colspan="8" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
   } catch (err) {
     toast(err.message, 'bad');
@@ -1163,7 +1170,7 @@ $('btn-open-card-modal').addEventListener('click', () => {
       <label>CVV<input name="cvv" class="input mono" placeholder="123" required></label>
       <label>适用国家<select name="country" class="input">${cOpts}</select></label>
       <label>卡池分组标签<input name="groupTag" class="input mono" value="default" placeholder="default / ultra-pool"></label>
-      <label>最大可用次数<input name="maxUses" class="input" type="number" min="1" value="1" required></label>
+      <label>可用次数（一卡一用）<input name="maxUses" class="input" type="number" min="1" max="1" value="1" readonly></label>
       <label>单卡冷却时间(秒)<input name="cooldownSec" class="input" type="number" min="0" value="0"></label>
       <label>持卡人姓名（留空自动生成）<input name="holder" class="input" placeholder="LI BAI"></label>
       <label>邮编（留空按地区自动生成）<input name="postal" class="input"></label>
@@ -1178,7 +1185,7 @@ $('btn-open-card-modal').addEventListener('click', () => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd.entries());
-    payload.maxUses = Number(payload.maxUses);
+    payload.maxUses = 1;
     payload.cooldownSec = Number(payload.cooldownSec);
     try {
       await api('/api/admin/cards', { method: 'POST', body: JSON.stringify(payload) });
@@ -1198,26 +1205,108 @@ $('btn-open-card-batch').addEventListener('click', () => {
     <form id="card-batch-form" class="form-grid">
       <label>默认适用国家<select name="country" class="input">${cOpts}</select></label>
       <label>默认分组标签<input name="groupTag" class="input mono" value="default"></label>
-      <label>默认最大可用次数<input name="maxUses" class="input" type="number" min="1" value="1"></label>
+      <label>可用次数（一卡一用）<input name="maxUses" class="input" type="number" min="1" max="1" value="1" readonly></label>
       <label>默认冷却秒数<input name="cooldownSec" class="input" type="number" min="0" value="0"></label>
-      <label class="span-2">每行一张卡（支持 <code>卡号|MM/YY|CVV|持卡人|国家|次数|分组|备注</code> 或 <code>卡号|MM|YY|CVV</code>）
-        <textarea name="text" class="input mono" rows="8" placeholder="4111111111111111|08/29|123|ALEX SMITH|JP|3|default|批次1"></textarea>
+      <div class="span-2 sheet-upload-box" id="card-sheet-dropzone">
+        <input id="card-sheet-input" type="file" accept=".xlsx,.csv,.tsv,.txt" class="hidden">
+        <div class="sheet-upload-row">
+          <button class="btn btn-secondary btn-sm" id="btn-pick-card-sheet" type="button">上传表格 (.xlsx / .csv)</button>
+          <span class="muted" id="card-sheet-status">支持拖拽或选择 Excel (.xlsx) / CSV 表格，仅自动提取「卡号、有效期、安全码」</span>
+        </div>
+      </div>
+      <label class="span-2">每行一张卡（支持 <code>卡号|MM/YY|CVV</code> 或上传上方表格自动提取；固定一卡一用，使用 1 次自动禁用）
+        <textarea id="card-batch-text" name="text" class="input mono" rows="8" placeholder="4111111111111111|08/29|123"></textarea>
       </label>
       <div class="span-2"><button class="btn btn-primary full" type="submit">校验并批量入库</button></div>
     </form>
   `);
+
+  async function handleCardSheetFile(file) {
+    if (!file) return;
+    const statusEl = $('card-sheet-status');
+    const pickBtn = $('btn-pick-card-sheet');
+    if (file.size > 10 * 1024 * 1024) {
+      toast('表格文件不能超过 10MB', 'bad');
+      return;
+    }
+    if (pickBtn) pickBtn.disabled = true;
+    if (statusEl) statusEl.textContent = `正在解析 ${file.name}…`;
+    try {
+      const res = await fetch('/api/admin/cards/parse-sheet', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Sheet-Filename': encodeURIComponent(file.name)
+        },
+        body: file
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        closeModal();
+        showAuthScreen();
+        throw new Error('登录状态已失效，请重新登录');
+      }
+      if (!res.ok) {
+        throw new Error(data.message || data.error || `解析失败 (${res.status})`);
+      }
+      const ta = $('card-batch-text');
+      if (ta) ta.value = (data.lines || []).join('\n');
+      const cols = data.detectedColumns || {};
+      const colSummary = [cols.number, cols.exp, cols.cvv].filter(Boolean).join(' / ');
+      const errHint = data.errorCount ? `，异常跳过 ${data.errorCount} 行` : '';
+      if (statusEl) {
+        statusEl.textContent = `已解析 ${data.filename || file.name} · 匹配列【${colSummary}】· 提取有效卡 ${data.validCount} 张${errHint}`;
+      }
+      toast(`表格解析完成：提取 ${data.validCount} 张有效卡${errHint}`, data.validCount > 0 ? 'ok' : 'bad');
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `解析失败：${err.message}`;
+      toast(err.message, 'bad');
+    } finally {
+      if (pickBtn) pickBtn.disabled = false;
+      if ($('card-sheet-input')) $('card-sheet-input').value = '';
+    }
+  }
+
+  $('btn-pick-card-sheet')?.addEventListener('click', () => {
+    $('card-sheet-input')?.click();
+  });
+  $('card-sheet-input')?.addEventListener('change', (e) => {
+    handleCardSheetFile(e.target?.files?.[0]);
+  });
+  const dropzone = $('card-sheet-dropzone');
+  if (dropzone) {
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('is-dragover');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('is-dragover');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('is-dragover');
+      handleCardSheetFile(e.dataTransfer?.files?.[0]);
+    });
+  }
+
   $('card-batch-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const rawText = String(fd.get('text') || '').trim();
+    if (!rawText) {
+      toast('请先上传表格或粘贴卡密信息', 'bad');
+      return;
+    }
     try {
       const r = await api('/api/admin/cards/batch', {
         method: 'POST',
         body: JSON.stringify({
-          text: fd.get('text'),
+          text: rawText,
           defaults: {
             country: fd.get('country'),
             groupTag: fd.get('groupTag'),
-            maxUses: Number(fd.get('maxUses')),
+            maxUses: 1,
             cooldownSec: Number(fd.get('cooldownSec'))
           }
         })

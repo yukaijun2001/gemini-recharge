@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseBatchCards } from '../utils/card.js';
+import { parseCardSpreadsheet } from '../utils/card-sheet.js';
 import { toPublicUpstreamTestResult } from '../services/upstream.js';
 import { applyUpdateBundle } from '../services/updater.js';
 import { allowedUpstreamOrigins, safeUpstreamRequest } from '../utils/safe-url.js';
@@ -366,9 +367,34 @@ export function mountAdminRoutes({
     });
   });
 
+  app.post('/api/admin/cards/parse-sheet', requireAdmin, express.raw({ type: '*/*', limit: '10mb' }), (req, res) => {
+    const rawHeader = String(req.get('x-sheet-filename') || '').trim();
+    let filename = 'cards.xlsx';
+    if (rawHeader) {
+      try { filename = decodeURIComponent(rawHeader); } catch { filename = rawHeader; }
+    }
+    const parsed = parseCardSpreadsheet(req.body, filename);
+    if (!parsed.ok) {
+      return res.status(parsed.status || 400).json(parsed);
+    }
+    return res.json({
+      ok: true,
+      filename: parsed.filename,
+      totalRows: parsed.totalRows,
+      validCount: parsed.validCount,
+      errorCount: parsed.errorCount,
+      detectedColumns: parsed.detectedColumns,
+      lines: parsed.lines,
+      errors: parsed.errors
+    });
+  });
+
   app.patch('/api/admin/cards/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
     const r = db.updateCard(req.params.id, req.body ?? {});
-    if (r.error) return res.status(404).json({ error: r.error });
+    if (r.error) {
+      const status = r.error === 'CARD_NOT_FOUND' ? 404 : 400;
+      return res.status(status).json({ error: r.error, message: r.message || r.error });
+    }
     return res.json({ card: r.card, stats: db.getCardStats() });
   });
 

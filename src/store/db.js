@@ -556,6 +556,18 @@ export class PortalDb {
         changed = true;
       }
     }
+    // 兼容旧库：统一卡池一卡一用（maxUses=1），已使用 >= 1 次或旧 exhausted 状态自动改为 disabled（已禁用）
+    for (const c of this.state.cards || []) {
+      if (Number(c.maxUses) !== 1) {
+        c.maxUses = 1;
+        changed = true;
+      }
+      if (c.status === 'exhausted' || (c.status === 'active' && Number(c.usedCount || 0) >= 1)) {
+        c.status = 'disabled';
+        c.updatedAt = ts;
+        changed = true;
+      }
+    }
     if (changed) this.save();
   }
 
@@ -1403,7 +1415,9 @@ export class PortalDb {
 
   // ---------------- Card Pool ----------------
   _publicCard(c) {
-    const remaining = Math.max(0, Number(c.maxUses || 1) - Number(c.usedCount || 0));
+    const maxUses = 1;
+    const usedCount = Number(c.usedCount || 0);
+    const remaining = c.status === 'active' ? Math.max(0, maxUses - usedCount) : 0;
     return {
       id: c.id,
       brand: c.brand,
@@ -1420,8 +1434,8 @@ export class PortalDb {
       postal: c.postal,
       phone: c.phone,
       groupTag: c.groupTag || 'default',
-      maxUses: c.maxUses,
-      usedCount: c.usedCount,
+      maxUses,
+      usedCount,
       inUseCount: c.inUseCount || 0,
       remaining,
       cooldownSec: c.cooldownSec || 0,
@@ -1457,17 +1471,26 @@ export class PortalDb {
     let exhausted = 0;
     let declined = 0;
     let disabled = 0;
+    let usedDisabled = 0;
     let remainingUses = 0;
     for (const c of this.state.cards) {
       total += 1;
-      if (c.status === 'active') {
+      const used = Number(c.usedCount || 0);
+      if (c.status === 'active' && used < 1) {
         active += 1;
-        remainingUses += Math.max(0, (c.maxUses || 1) - (c.usedCount || 0));
-      } else if (c.status === 'exhausted') exhausted += 1;
-      else if (c.status === 'declined') declined += 1;
-      else disabled += 1;
+        remainingUses += 1;
+      } else if (c.status === 'declined') {
+        declined += 1;
+      } else if (c.status === 'exhausted') {
+        exhausted += 1;
+        disabled += 1;
+        usedDisabled += 1;
+      } else {
+        disabled += 1;
+        if (used >= 1) usedDisabled += 1;
+      }
     }
-    return { total, active, exhausted, declined, disabled, remainingUses };
+    return { total, active, exhausted, declined, disabled, usedDisabled, remainingUses };
   }
 
   addCard(input) {
@@ -1497,7 +1520,7 @@ export class PortalDb {
       postal: cardData.postal,
       phone: cardData.phone,
       groupTag: cardData.groupTag,
-      maxUses: cardData.maxUses,
+      maxUses: 1,
       usedCount: 0,
       inUseCount: 0,
       cooldownSec: cardData.cooldownSec,
@@ -1533,9 +1556,7 @@ export class PortalDb {
     if (typeof patch.country === 'string' && patch.country.trim()) {
       card.country = patch.country.trim().toUpperCase();
     }
-    if (patch.maxUses !== undefined) {
-      card.maxUses = Math.max(1, Math.min(10000, Number(patch.maxUses) || 1));
-    }
+    card.maxUses = 1;
     if (patch.cooldownSec !== undefined) {
       card.cooldownSec = Math.max(0, Math.min(86400, Number(patch.cooldownSec) || 0));
     }
@@ -1543,11 +1564,20 @@ export class PortalDb {
       card.usedCount = 0;
       card.inUseCount = 0;
       card.lastError = '';
-      if (card.status === 'exhausted' || card.status === 'declined') card.status = 'active';
+      if (card.status === 'disabled' || card.status === 'exhausted' || card.status === 'declined') {
+        card.status = 'active';
+      }
     }
     if (['active', 'disabled', 'exhausted', 'declined'].includes(patch.status)) {
-      card.status = patch.status;
-      if (patch.status === 'active') card.lastError = '';
+      const normalizedStatus = patch.status === 'exhausted' ? 'disabled' : patch.status;
+      if (normalizedStatus === 'active' && Number(card.usedCount || 0) >= 1 && patch.resetUsage !== true) {
+        return {
+          error: 'CARD_ALREADY_USED',
+          message: '该卡已使用过 1 次（一卡一用自动禁用），如需重新启用请点击「重置并启用」'
+        };
+      }
+      card.status = normalizedStatus;
+      if (normalizedStatus === 'active') card.lastError = '';
     }
     card.updatedAt = nowIso();
     this.save();
@@ -1573,7 +1603,7 @@ export class PortalDb {
     const eligible = this.state.cards.filter((c) => {
       if (c.status !== 'active') return false;
       const usedTotal = Number(c.usedCount || 0) + Number(c.inUseCount || 0);
-      if (usedTotal >= Number(c.maxUses || 1)) return false;
+      if (usedTotal >= 1) return false;
       if (wantedGroup && c.groupTag !== wantedGroup) return false;
       if (c.country !== 'ANY' && c.country !== targetCountry) return false;
       if (c.cooldownSec > 0 && c.lastUsedAt) {
@@ -1642,8 +1672,10 @@ export class PortalDb {
     card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
     if (succeeded) {
       card.usedCount = Number(card.usedCount || 0) + 1;
-      if (card.usedCount >= Number(card.maxUses || 1)) {
-        card.status = 'exhausted';
+      card.maxUses = 1;
+      if (card.usedCount >= 1) {
+        card.status = 'disabled';
+        card.lastError = '';
       }
     } else if (declined && this.state.settings.autoDeclineCardOnPaymentDeclined) {
       card.status = 'declined';

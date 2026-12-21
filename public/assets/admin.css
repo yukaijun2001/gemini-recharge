@@ -805,3 +805,28 @@ body {
     padding: 18px 16px;
   }
 }
+
+.sheet-upload-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1.5px dashed var(--glass-border-strong);
+  background: color-mix(in srgb, var(--muted) 38%, var(--background));
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.sheet-upload-box.is-dragover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.sheet-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheet-upload-row .muted {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
