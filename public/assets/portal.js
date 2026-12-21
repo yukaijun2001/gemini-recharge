@@ -123,7 +123,7 @@ async function detectExtension() {
     $('ext-card-title').textContent = '请安装并使用浏览器插件推送登录态';
     $('ext-card-desc').textContent = state.config?.settings?.extensionOnlyAuth === false
       ? '请先下载安装配套插件，登录目标 Google 账号后打开浏览器右上角扩展点击「推送选中账号」；或切换右侧「手动粘贴 Cookie」导入。'
-      : '请先点击右上角下载安装配套浏览器插件，登录目标 Google 账号后打开浏览器右上角扩展，选中账号并点击「推送选中账号」。';
+      : '请先点击右上角「下载插件」安装本站适配版插件并刷新页面；若已安装上游原版插件但仍提示未检测到，请在「管理后台 → 环境与 2FA」上传该 .zip 后从本站重新下载并加载。';
   }
 }
 

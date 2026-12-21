@@ -521,13 +521,13 @@
               <input id="set-ext-url" class="input mono" type="text" placeholder="默认 https://gemini.vpss.eu.cc/app（上游工作台）">
             </label>
             <div class="span-2">
-              <div class="sub-label" style="margin-bottom:6px;">本站托管插件压缩包（可选，优先于上方外部链接）</div>
+              <div class="sub-label" style="margin-bottom:6px;">本站托管插件压缩包（上传原版 .zip 后自动适配当前域名/IP 与端口，解决「未检测到插件」）</div>
               <div class="inline" style="gap:8px;flex-wrap:wrap;align-items:center;">
                 <input id="ext-file-input" type="file" accept=".zip,application/zip" class="hidden">
                 <button class="btn btn-secondary btn-sm" id="btn-upload-ext-file" type="button">上传插件 .zip</button>
-                <a class="btn btn-ghost btn-sm hidden" id="btn-download-local-ext" href="/api/public/extension/download" download>下载当前托管包</a>
+                <a class="btn btn-ghost btn-sm hidden" id="btn-download-local-ext" href="/api/public/extension/download" download>下载已适配插件包</a>
                 <button class="btn btn-danger btn-sm hidden" id="btn-delete-ext-file" type="button">移除托管包</button>
-                <span class="muted" id="ext-file-status" style="font-size:12.5px;">未上传本地托管包（当前将打开上方地址，避免上游跨站拦截）</span>
+                <span class="muted" id="ext-file-status" style="font-size:12.5px;">未上传本地托管包（上传上游原版 .zip 后，前台下载会自动写入本站域名/IP 放行规则）</span>
               </div>
             </div>
             <label class="span-2 check-line"><input type="checkbox" id="set-maintenance"> 开启维护模式（暂停前台新兑换）</label>

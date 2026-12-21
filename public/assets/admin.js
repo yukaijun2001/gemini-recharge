@@ -1515,7 +1515,7 @@ function renderLocalExtensionStatus(file) {
     const kb = Math.max(1, Math.round(Number(file.size || 0) / 1024));
     const sizeText = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${kb} KB`;
     if (statusEl) {
-      statusEl.textContent = `已托管：${file.filename}（${sizeText}，上传于 ${fmtTime(file.uploadedAt)}）· 前台点击「下载插件」将直接同源下载`;
+      statusEl.textContent = `已托管：${file.filename}（${sizeText}，上传于 ${fmtTime(file.uploadedAt)}）· 下载时自动注入当前站点域名/IP 与端口，解压重新加载即可识别`;
     }
     if (dlBtn) {
       dlBtn.setAttribute('download', file.filename);
@@ -1524,7 +1524,7 @@ function renderLocalExtensionStatus(file) {
     delBtn?.classList.remove('hidden');
   } else {
     if (statusEl) {
-      statusEl.textContent = '未上传本地托管包（当前点击「下载插件」将打开上方上游工作台页面下载）';
+      statusEl.textContent = '未上传本地托管包（上传上游原版 .zip 后，下载时将自动适配本站域名/IP 并解决「未检测到插件」）';
     }
     dlBtn?.classList.add('hidden');
     delBtn?.classList.add('hidden');

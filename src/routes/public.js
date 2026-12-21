@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import express from 'express';
 import { createRequireAdmin } from '../utils/admin-auth.js';
+import { adaptExtensionZipBuffer } from '../utils/extension-zip.js';
 
 function clientIp(req) {
   return String(req.ip || req.socket?.remoteAddress || 'unknown').trim();
@@ -115,7 +116,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     return res.json({ ok: true, cloudLogin });
   });
 
-  app.get('/api/public/extension/download', requireAdmin, (_req, res) => {
+  app.get('/api/public/extension/download', requireAdmin, (req, res) => {
     const info = db.getLocalExtensionInfo();
     const filePath = db.getLocalExtensionFilePath();
     if (!info || !fs.existsSync(filePath)) {
@@ -125,23 +126,47 @@ export function mountPublicRoutes({ app, db, redeemService }) {
         message: '尚未在本站上传托管插件包，请先在后台上传或前往上游工作台下载'
       });
     }
-    const asciiBase = info.filename.replace(/[^A-Za-z0-9._-]/g, '_');
+    let rawBuf;
+    try {
+      rawBuf = fs.readFileSync(filePath);
+    } catch {
+      return res.status(500).json({ ok: false, error: 'EXTENSION_READ_FAILED', message: '读取本地插件包失败' });
+    }
+    const rawSettings = db.getRawSettings();
+    const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const proto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+    const reqOrigin = host && (proto === 'http' || proto === 'https') ? `${proto}://${host}` : '';
+    const isLoopbackReq = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(reqOrigin);
+    let sameHostHttpsSiteUrl = false;
+    if (rawSettings.siteUrl && reqOrigin) {
+      try {
+        const a = new URL(reqOrigin);
+        const b = new URL(rawSettings.siteUrl);
+        sameHostHttpsSiteUrl = a.hostname === b.hostname && b.protocol === 'https:' && a.protocol === 'http:';
+      } catch { /* ignore */ }
+    }
+    const portalOrigin = ((isLoopbackReq || sameHostHttpsSiteUrl) && rawSettings.siteUrl)
+      ? rawSettings.siteUrl
+      : (reqOrigin || rawSettings.siteUrl || rawSettings.detectedOrigin || '');
+    const extraOrigins = [reqOrigin, rawSettings.siteUrl, rawSettings.detectedOrigin].filter(Boolean);
+    const { buffer: outBuf, adapted } = adaptExtensionZipBuffer(rawBuf, {
+      portalOrigin,
+      extraOrigins,
+      upstreamUrl: rawSettings.upstreamUrl
+    });
+    const dlFilename = adapted && !/-adapted\.zip$/i.test(info.filename)
+      ? info.filename.replace(/\.zip$/i, '-adapted.zip')
+      : info.filename;
+    const asciiBase = dlFilename.replace(/[^A-Za-z0-9._-]/g, '_');
     const asciiName = /[A-Za-z0-9]/.test(asciiBase.replace(/\.zip$/i, ''))
       ? asciiBase
       : 'kc-gpay-hh-extension.zip';
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Length', String(info.size));
-    res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(info.filename)}`);
+    res.setHeader('Content-Length', String(outBuf.length));
+    res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(dlFilename)}`);
     res.setHeader('Cache-Control', 'no-store');
-    const stream = fs.createReadStream(filePath);
-    stream.on('error', () => {
-      if (!res.headersSent) {
-        res.status(500).json({ ok: false, error: 'EXTENSION_READ_FAILED', message: '读取本地插件包失败' });
-      } else {
-        res.end();
-      }
-    });
-    return stream.pipe(res);
+    if (adapted) res.setHeader('X-Extension-Adapted', '1');
+    return res.end(outBuf);
   });
 
   app.post('/api/public/cdk/verify', requireAdmin, (_req, res) => {
