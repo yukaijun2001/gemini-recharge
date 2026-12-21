@@ -7,6 +7,8 @@ import { toPublicUpstreamTestResult } from '../services/upstream.js';
 import { applyUpdateBundle } from '../services/updater.js';
 import { allowedUpstreamOrigins, safeUpstreamRequest } from '../utils/safe-url.js';
 import {
+  COOKIE_NAME,
+  parseCookies,
   setAdminCookie,
   clearAdminCookie,
   createRequireAdmin
@@ -89,7 +91,7 @@ export function mountAdminRoutes({
         const msgMap = {
           ALREADY_INITIALIZED: '系统已完成初始化，请直接登录后台',
           INVALID_USERNAME: '管理员用户名需为 3-32 位字母、数字或 ._- 组合',
-          PASSWORD_TOO_SHORT: '管理员密码长度需为 8-128 位'
+          PASSWORD_TOO_SHORT: '登录密码长度需为 8-128 位'
         };
         const status = result.error === 'ALREADY_INITIALIZED' ? 409 : 400;
         return res.status(status).json({
@@ -126,10 +128,10 @@ export function mountAdminRoutes({
         message: '系统尚未初始化，请先完成首次前端配置向导'
       });
     }
-    const { username, password } = req.body ?? {};
-    const auth = db.authenticateAdminPassword(username, password);
+    const { password } = req.body ?? {};
+    const auth = db.authenticateAdminPassword(password);
     if (!auth.ok) {
-      return res.status(401).json({ error: auth.error, message: '用户名或密码错误' });
+      return res.status(401).json({ error: auth.error, message: '密码错误' });
     }
     if (auth.require2fa) {
       return res.json({ ok: true, require2fa: true, tempToken: auth.tempToken });

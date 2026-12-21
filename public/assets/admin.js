@@ -145,8 +145,9 @@ function showSetupScreen() {
   $('login-form').classList.add('hidden');
   $('twofa-form').classList.add('hidden');
   $('auth-title').textContent = '首次部署初始化';
-  $('auth-subtitle').textContent = '在浏览器中完成管理员与基础环境初始化，无需编辑代码或 .env';
+  $('auth-subtitle').textContent = '设置登录密码即可完成初始化，无需账号，无需编辑代码或 .env';
   appState.temp2faToken = null;
+  setTimeout(() => $('setup-pass')?.focus(), 0);
 }
 
 function showAuthScreen() {
@@ -155,9 +156,10 @@ function showAuthScreen() {
   $('setup-form')?.classList.add('hidden');
   $('login-form').classList.remove('hidden');
   $('twofa-form').classList.add('hidden');
-  $('auth-title').textContent = '管理员登录';
-  $('auth-subtitle').textContent = '请输入管理员账号和密码继续';
+  $('auth-title').textContent = '密码登录';
+  $('auth-subtitle').textContent = '个人专属工作台，输入密码即可登录使用';
   appState.temp2faToken = null;
+  setTimeout(() => $('login-pass')?.focus(), 0);
 }
 
 function showAdminShell(admin) {
@@ -204,11 +206,10 @@ function renderAdminProfile(admin) {
 
 $('setup-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const username = $('setup-user').value.trim();
   const password = $('setup-pass').value;
   const confirmPass = $('setup-pass-confirm').value;
   if (password !== confirmPass) {
-    toast('两次输入的管理员密码不一致', 'bad');
+    toast('两次输入的登录密码不一致', 'bad');
     return;
   }
   const btn = $('btn-setup-init');
@@ -226,7 +227,7 @@ $('setup-form')?.addEventListener('submit', async (e) => {
 
     const res = await api('/api/admin/setup/init', {
       method: 'POST',
-      body: JSON.stringify({ username, password, settings: initialSettings })
+      body: JSON.stringify({ password, settings: initialSettings })
     });
     if (res.settings?.configured?.upstream && redirectToNextIfRequested()) return;
     toast('初始化完成，已自动登录管理后台', 'ok');
@@ -249,7 +250,6 @@ $('login-form').addEventListener('submit', async (e) => {
     const res = await api('/api/admin/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        username: $('login-user').value.trim(),
         password: $('login-pass').value
       })
     });
@@ -1616,7 +1616,6 @@ $('password-form').addEventListener('submit', async (e) => {
     const r = await api('/api/admin/auth/password', {
       method: 'POST',
       body: JSON.stringify({
-        newUsername: $('pwd-new-user').value.trim() || undefined,
         oldPassword: $('pwd-old').value,
         newPassword: $('pwd-new').value
       })
@@ -1624,11 +1623,11 @@ $('password-form').addEventListener('submit', async (e) => {
     $('pwd-old').value = '';
     $('pwd-new').value = '';
     if (r.reloginRequired) {
-      toast('账号密码已更新，所有已登录设备已强制下线，请重新登录', 'ok');
+      toast('登录密码已更新，所有已登录设备已强制下线，请重新登录', 'ok');
       showAuthScreen();
     } else {
       renderAdminProfile(r.profile);
-      toast('管理员账号密码已更新', 'ok');
+      toast('登录密码已更新', 'ok');
     }
   } catch (err) {
     toast(err.message, 'bad');

@@ -58,19 +58,16 @@
           </div>
           <button class="btn btn-ghost btn-xs" id="auth-theme-toggle" type="button" title="切换自动/浅色/深色主题">主题：自动</button>
         </div>
-        <h1 id="auth-title">管理员登录</h1>
-        <p class="muted" id="auth-subtitle">请输入管理员账号和密码继续</p>
+        <h1 id="auth-title">密码登录</h1>
+        <p class="muted" id="auth-subtitle">个人专属工作台，输入密码即可登录使用</p>
 
         <form id="setup-form" class="form-stack hidden">
-          <div class="twofa-banner">首次部署无需修改代码或 `.env`。请创建管理员账号，并可按需预设上游主站地址与密钥（进入后台后随时可完整配置）。</div>
-          <label>管理员用户名
-            <input id="setup-user" class="input" type="text" value="admin" minlength="3" maxlength="32" required autocomplete="username">
+          <div class="twofa-banner">首次部署无需修改代码或 `.env`。只需设置一个登录密码，并可按需预设上游主站地址与密钥（进入后台后随时可完整配置）。</div>
+          <label>设置登录密码（至少 8 位）
+            <input id="setup-pass" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password" placeholder="请输入 8 位以上登录密码">
           </label>
-          <label>管理员密码（至少 8 位）
-            <input id="setup-pass" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
-          </label>
-          <label>确认管理员密码
-            <input id="setup-pass-confirm" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
+          <label>确认登录密码
+            <input id="setup-pass-confirm" class="input" type="password" minlength="8" maxlength="128" required autocomplete="new-password" placeholder="请再次输入密码确认">
           </label>
           <details class="setup-optional">
             <summary>可选：立即预设站点与上游主站环境（可跳过稍后配置）</summary>
@@ -93,13 +90,10 @@
         </form>
 
         <form id="login-form" class="form-stack">
-          <label>用户名
-            <input id="login-user" class="input" type="text" value="admin" required autocomplete="username">
+          <label>登录密码
+            <input id="login-pass" class="input" type="password" required autocomplete="current-password" placeholder="请输入登录密码">
           </label>
-          <label>密码
-            <input id="login-pass" class="input" type="password" required autocomplete="current-password">
-          </label>
-          <button class="btn btn-action full" type="submit" id="btn-login">登录后台</button>
+          <button class="btn btn-action full" type="submit" id="btn-login">立即登录</button>
         </form>
 
         <form id="twofa-form" class="form-stack hidden">
@@ -108,9 +102,9 @@
             <input id="login-2fa-code" class="input mono" type="text" placeholder="123456 或 XXXX-XXXX" required autocomplete="one-time-code">
           </label>
           <button class="btn btn-primary full" type="submit" id="btn-verify-2fa">验证并登录</button>
-          <button class="btn btn-ghost full" type="button" id="btn-back-login">返回账号密码</button>
+          <button class="btn btn-ghost full" type="button" id="btn-back-login">返回密码登录</button>
         </form>
-        <div class="auth-foot muted">个人直用模式：登录后可直接进入开通工作台，无需 CDK</div>
+        <div class="auth-foot muted">个人直用模式：仅需密码登录，进入后可直接使用（无需账号与 CDK）</div>
       </div>
     </div>
   </div>
@@ -611,20 +605,17 @@
             </div>
           </div>
 
-          <!-- 修改管理员密码 -->
+          <!-- 修改登录密码 -->
           <div class="card">
-            <h3>修改管理员账号密码</h3>
+            <h3>修改登录密码</h3>
             <form id="password-form" class="form-stack">
-              <label>新用户名（可选）
-                <input id="pwd-new-user" class="input" type="text" placeholder="留空保持不变">
-              </label>
               <label>当前密码
                 <input id="pwd-old" class="input" type="password" required>
               </label>
               <label>新密码（至少 8 位）
                 <input id="pwd-new" class="input" type="password" minlength="8" required>
               </label>
-              <button class="btn btn-primary" type="submit">更新账号密码</button>
+              <button class="btn btn-primary" type="submit">更新登录密码</button>
             </form>
             <div class="divider"></div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -653,6 +644,6 @@
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/assets/leibox-ui.js?v=1.4.0"></script>
-  <script src="/assets/admin.js?v=1.4.0"></script>
+  <script src="/assets/admin.js?v=1.4.1"></script>
 </body>
 </html>

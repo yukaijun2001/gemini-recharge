@@ -916,12 +916,12 @@ export class PortalDb {
     };
   }
 
-  authenticateAdminPassword(username, password) {
+  authenticateAdminPassword(passwordOrUsername, maybePassword) {
     const a = this.state.admin;
     if (!a) return { ok: false, error: 'SETUP_REQUIRED' };
-    const userMatch = String(username || '').trim() === a.username;
-    const passMatch = verifyPassword(String(password || ''), a.passwordHash);
-    if (!userMatch || !passMatch) {
+    const rawPassword = maybePassword !== undefined ? maybePassword : passwordOrUsername;
+    const passMatch = verifyPassword(String(rawPassword || ''), a.passwordHash);
+    if (!passMatch) {
       return { ok: false, error: 'INVALID_CREDENTIALS' };
     }
     if (a.totpEnabled) {
