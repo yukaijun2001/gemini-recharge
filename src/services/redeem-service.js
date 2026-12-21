@@ -10,8 +10,6 @@ const FAKE_EMAIL_DOMAINS = new Set([
 ]);
 
 const DEFAULT_MAX_EMAIL_FAILURES = 5;
-const DEFAULT_MAX_CDK_AUTO_REFUNDS = 3;
-const DEFAULT_CDK_RETRY_COOLDOWN_MS = 15000;
 
 export function maskCdkCode(code) {
   const s = String(code || '').trim().toUpperCase();
@@ -325,8 +323,7 @@ export class RedeemService {
     this._cloudStatusCache = { at: 0, value: null };
     this.pollers = new Map();
     this._lastLookupSync = new Map();
-    this._submittingCdks = new Set();
-    this._cdkCooldownUntil = new Map();
+    this._submittingKeys = new Set();
     this._cleanupTimer = setInterval(() => this._cleanupSlots(), 60_000);
     this._cleanupTimer.unref?.();
   }
@@ -402,88 +399,12 @@ export class RedeemService {
     return relay;
   }
 
-  // 1. 验证 CDK 并返回套餐与地区信息
-  verifyCdk(code) {
-    const cdk = this.db.getCdkByCode(code);
-    if (!cdk) return { ok: false, error: 'CDK_NOT_FOUND', message: '兑换码不存在，请核对后重试' };
-    const plan = this.db.getPlan(cdk.planId);
-    if (!plan) return { ok: false, error: 'PLAN_NOT_FOUND', message: '该兑换码绑定的套餐已下架' };
-
-    if (cdk.effectiveStatus === 'disabled') {
-      return { ok: false, error: 'CDK_DISABLED', message: '该兑换码已被管理员禁用' };
-    }
-    if (cdk.effectiveStatus === 'expired') {
-      return { ok: false, error: 'CDK_EXPIRED', message: '该兑换码已超过有效期' };
-    }
-
-    // 如果已使用或正在处理中，直接返回对应订单，方便用户继续查看进度
-    if (cdk.effectiveStatus === 'used' || cdk.effectiveStatus === 'locked') {
-      const order = cdk.orderId ? this.db.getOrder(cdk.orderId) : this.db.getOrderByCdkCode(cdk.code);
-      return {
-        ok: true,
-        alreadyRedeemed: true,
-        cdkStatus: cdk.effectiveStatus,
-        cdk: {
-          code: maskCdkCode(cdk.code),
-          status: cdk.effectiveStatus,
-          expiresAt: cdk.expiresAt,
-          usedEmail: maskEmail(cdk.usedEmail),
-          usedAt: cdk.usedAt
-        },
-        plan: {
-          id: plan.id,
-          serviceType: plan.serviceType || 'gemini',
-          orderMode: plan.orderMode || 'new',
-          cardBindMode: plan.cardBindMode || 'pool_card',
-          name: plan.name,
-          upstreamPlanId: plan.upstreamPlanId,
-          storage: plan.storage,
-          badge: plan.badge,
-          description: plan.description
-        },
-        order: order ? this.publicOrderView(order) : null
-      };
-    }
-
-    if (!plan.enabled) {
-      return { ok: false, error: 'PLAN_DISABLED', message: '该兑换码对应的套餐暂未开放兑换' };
-    }
-
-    const enabledCountries = this.db.listCountries({ onlyEnabled: true });
-    const lockedCountry = cdk.countryOverride || (!plan.allowUserCountry ? plan.defaultCountry : '');
-    const defaultCountry = lockedCountry || plan.defaultCountry || enabledCountries[0]?.code || (plan.serviceType === 'gpt' ? 'PH' : 'JP');
-
+  // 1. CDK 功能已禁用（当前为个人登录后直用模式）
+  verifyCdk() {
     return {
-      ok: true,
-      alreadyRedeemed: false,
-      cdk: {
-        code: cdk.code,
-        status: cdk.effectiveStatus,
-        expiresAt: cdk.expiresAt,
-        countryOverride: cdk.countryOverride || ''
-      },
-      plan: {
-        id: plan.id,
-        serviceType: plan.serviceType || 'gemini',
-        orderMode: plan.orderMode || 'new',
-        cardBindMode: plan.cardBindMode || 'pool_card',
-        name: plan.name,
-        upstreamPlanId: plan.upstreamPlanId,
-        storage: plan.storage,
-        badge: plan.badge,
-        displayPrice: plan.displayPrice,
-        description: plan.description,
-        defaultCountry,
-        defaultCurrency: plan.defaultCurrency || '',
-        allowUserCountry: !lockedCountry && plan.allowUserCountry
-      },
-      countries: enabledCountries.map((c) => ({
-        code: c.code,
-        name: c.name,
-        enName: c.enName,
-        flag: c.flag,
-        currency: c.currency
-      }))
+      ok: false,
+      error: 'CDK_DISABLED',
+      message: 'CDK 功能已禁用，当前为个人直用模式，登录后直接选择套餐开通即可'
     };
   }
 
@@ -495,13 +416,6 @@ export class RedeemService {
       && String(o.email || '').trim().toLowerCase() === target
       && o.errorCode !== 'CARD_POOL_EMPTY'
       && o.errorCode !== 'CANCELLED_BY_ADMIN'
-    )).length;
-  }
-
-  _countCdkAutoRefunds(cdkId) {
-    if (!cdkId) return 0;
-    return (this.db.state.orders || []).filter((o) => (
-      o.cdkId === cdkId && o.status === 'FAILED' && o.cdkRefunded
     )).length;
   }
 
@@ -519,41 +433,21 @@ export class RedeemService {
     return Number.isFinite(raw) ? Math.min(100, Math.max(2, Math.round(raw))) : DEFAULT_MAX_EMAIL_FAILURES;
   }
 
-  _getMaxCdkAutoRefunds() {
-    const raw = Number(this.db.getRawSettings().maxCdkAutoRefunds);
-    return Number.isFinite(raw) ? Math.min(50, Math.max(1, Math.round(raw))) : DEFAULT_MAX_CDK_AUTO_REFUNDS;
-  }
-
-  _getCdkRetryCooldownMs() {
-    const raw = Number(this.db.getRawSettings().cdkRetryCooldownMs);
-    return Number.isFinite(raw) && raw >= 0 ? Math.min(600000, Math.round(raw)) : DEFAULT_CDK_RETRY_COOLDOWN_MS;
-  }
-
-  _checkCdkCooldown(cdkCode) {
-    const ms = this._getCdkRetryCooldownMs();
-    if (!ms) return 0;
-    const until = this._cdkCooldownUntil.get(cdkCode) || 0;
-    const rem = until - Date.now();
-    return rem > 0 ? Math.ceil(rem / 1000) : 0;
-  }
-
-  _markCdkCooldown(cdkCode) {
-    const ms = this._getCdkRetryCooldownMs();
-    if (ms > 0 && cdkCode) {
-      this._cdkCooldownUntil.set(cdkCode, Date.now() + ms);
+  // 2. 为本次开通申请会话位（给前端插件一键推送或手动粘贴 Cookie）
+  async createRedeemSlot({ planId = '' } = {}) {
+    const cleanPlanId = String(planId || '').trim();
+    if (cleanPlanId) {
+      const plan = this.db.getPlan(cleanPlanId);
+      if (!plan || !plan.enabled) {
+        return { ok: false, error: 'PLAN_UNAVAILABLE', message: '所选套餐不存在或已停用' };
+      }
+      if ((plan.serviceType || 'gemini') === 'gpt') {
+        return { ok: false, error: 'PLAN_SLOT_NOT_NEEDED', message: 'ChatGPT 套餐无需申请 Google 扩展会话位' };
+      }
     }
-  }
-
-  // 2. 为本次兑换申请会话位（给前端插件一键推送或手动粘贴 Cookie）
-  async createRedeemSlot({ cdkCode }) {
-    const check = this.verifyCdk(cdkCode);
-    if (!check.ok) return check;
-    if (check.alreadyRedeemed) {
-      return { ok: false, error: 'CDK_ALREADY_USED', message: '该兑换码已被使用或正在兑换中', order: check.order };
-    }
-    // 同一 CDK 仅保留最新一个未消费会话位，防止重复刷上游会话槽
+    // 清理同套餐下旧的未提交会话位，避免重复堆积上游会话槽
     for (const [existingId, existingSlot] of this.slots.entries()) {
-      if (existingSlot.cdkCode === check.cdk.code && !existingSlot.submitting) {
+      if (!existingSlot.submitting && (!cleanPlanId || existingSlot.planId === cleanPlanId)) {
         this.slots.delete(existingId);
       }
     }
@@ -564,7 +458,7 @@ export class RedeemService {
     const localSlotId = randomId('slot');
     const slotRecord = {
       id: localSlotId,
-      cdkCode: check.cdk.code,
+      planId: cleanPlanId,
       upstreamSessionId: upstreamSlot.sessionId,
       upstreamSessionToken: upstreamSlot.sessionToken,
       pushUrl: upstreamSlot.pushUrl,
@@ -648,38 +542,37 @@ export class RedeemService {
     return { ok: true, hasSession: false, email: null };
   }
 
-  // 5. 提交兑换单：支持 Gemini（新购/升级年付/升级Ultra，兼容插件/Cookie 与云端免插件直登）与 ChatGPT 兑换
-  async submitRedemption({ cdkCode, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession }) {
+  // 5. 提交开通单（个人直用模式，无需 CDK）：支持 Gemini（新购/升级年付/升级Ultra，兼容插件/Cookie 与云端免插件直登）与 ChatGPT 订阅
+  async submitRedemption({ planId, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession }) {
     const settings = this.db.getRawSettings();
     if (settings.maintenanceMode) {
       return { ok: false, error: 'MAINTENANCE_MODE', message: settings.maintenanceMessage || '系统维护中' };
     }
 
-    const normalizedCdk = String(cdkCode || '').trim().toUpperCase();
-    const cooldownSec = this._checkCdkCooldown(normalizedCdk);
-    if (cooldownSec > 0) {
-      return { ok: false, error: 'CDK_RETRY_COOLDOWN', message: `该兑换码刚失败，请 ${cooldownSec} 秒后再重试` };
+    const cleanPlanId = String(planId || '').trim();
+    if (!cleanPlanId) {
+      return { ok: false, error: 'PLAN_REQUIRED', message: '请先选择要开通的订阅套餐' };
     }
-    if (this._submittingCdks.has(normalizedCdk)) {
-      return { ok: false, error: 'SLOT_BUSY', message: '该兑换码正在提交处理中，请勿重复点击' };
+    const plan = this.db.getPlan(cleanPlanId);
+    if (!plan || !plan.enabled) {
+      return { ok: false, error: 'PLAN_UNAVAILABLE', message: '所选套餐不存在或已停用' };
     }
-    const preCdk = this.db.getCdkByCode(normalizedCdk);
-    if (!preCdk) {
-      return { ok: false, error: 'CDK_NOT_FOUND', message: '兑换码不存在，请核对后重试' };
-    }
-    const prePlan = this.db.getPlan(preCdk.planId);
-    if (prePlan && (prePlan.serviceType || 'gemini') === 'gpt') {
-      this._submittingCdks.add(normalizedCdk);
+
+    if ((plan.serviceType || 'gemini') === 'gpt') {
+      const lockKey = `gpt:${plan.id}`;
+      if (this._submittingKeys.has(lockKey)) {
+        return { ok: false, error: 'SLOT_BUSY', message: '当前套餐正在提交处理中，请勿重复点击' };
+      }
+      this._submittingKeys.add(lockKey);
       try {
         return await this._submitGptRedemption({
-          cdk: preCdk,
-          plan: prePlan,
+          plan,
           countryCode,
           gptSession,
           settings
         });
       } finally {
-        this._submittingCdks.delete(normalizedCdk);
+        this._submittingKeys.delete(lockKey);
       }
     }
 
@@ -688,17 +581,21 @@ export class RedeemService {
       if (!settings.cloudLoginEnabled) {
         return { ok: false, error: 'CLOUD_LOGIN_DISABLED', message: '站点暂未开启云端免插件直登通道，请使用浏览器扩展授权' };
       }
-      this._submittingCdks.add(normalizedCdk);
+      const lockKey = `cloud:${plan.id}`;
+      if (this._submittingKeys.has(lockKey)) {
+        return { ok: false, error: 'SLOT_BUSY', message: '当前云端登录请求正在提交中，请勿重复点击' };
+      }
+      this._submittingKeys.add(lockKey);
       try {
         return await this._submitCloudLoginRedemption({
-          normalizedCdk,
+          plan,
           countryCode,
           useExistingCard,
           cardLast4,
           settings
         });
       } finally {
-        this._submittingCdks.delete(normalizedCdk);
+        this._submittingKeys.delete(lockKey);
       }
     }
 
@@ -706,11 +603,11 @@ export class RedeemService {
     if (!slot || slot.expiresAt <= Date.now()) {
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期，请重新授权 Google 账号' };
     }
-    if (slot.cdkCode && normalizedCdk !== slot.cdkCode) {
-      return { ok: false, error: 'SLOT_CDK_MISMATCH', message: '会话位与当前兑换码不匹配，请刷新页面重新验证 CDK' };
+    if (slot.planId && cleanPlanId !== slot.planId) {
+      return { ok: false, error: 'SLOT_PLAN_MISMATCH', message: '授权会话位与当前套餐不匹配，请返回重新进入授权步骤' };
     }
     if (slot.submitting) {
-      return { ok: false, error: 'SLOT_BUSY', message: '当前兑换请求正在提交中，请勿重复点击' };
+      return { ok: false, error: 'SLOT_BUSY', message: '当前开通请求正在提交中，请勿重复点击' };
     }
     slot.submitting = true;
 
@@ -745,17 +642,6 @@ export class RedeemService {
         };
       }
 
-      const cdk = this.db.getCdkByCode(normalizedCdk);
-      if (!cdk || cdk.effectiveStatus !== 'unused') {
-        slot.submitting = false;
-        return { ok: false, error: 'CDK_NOT_AVAILABLE', message: '兑换码不可用或已被使用' };
-      }
-      const plan = this.db.getPlan(cdk.planId);
-      if (!plan || !plan.enabled) {
-        slot.submitting = false;
-        return { ok: false, error: 'PLAN_UNAVAILABLE', message: '对应套餐暂不可用' };
-      }
-
       const effectiveOrderMode = ['new', 'upgrade_annual', 'upgrade_ultra'].includes(plan.orderMode) ? plan.orderMode : 'new';
       const planBindMode = ['pool_card', 'existing_card', 'auto'].includes(plan.cardBindMode) ? plan.cardBindMode : 'pool_card';
       let effectiveUseExistingCard = false;
@@ -773,9 +659,8 @@ export class RedeemService {
         return { ok: false, error: 'INVALID_CARD_LAST4', message: '指定已绑卡尾号必须为 4 位数字' };
       }
 
-      // 解析国家地区（CDK 覆盖 > 套餐锁定 > 用户选择 > 套餐默认）
-      let resolvedCode = cdk.countryOverride
-        || (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
+      // 解析国家地区（套餐锁定 > 用户选择 > 套餐默认）
+      let resolvedCode = (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
         || 'JP';
       resolvedCode = String(resolvedCode).trim().toUpperCase();
       const country = this.db.getCountry(resolvedCode);
@@ -787,13 +672,6 @@ export class RedeemService {
       const orderId = randomId('ord');
       const orderNo = generateOrderNo('gemini');
 
-      // 原子锁定 CDK
-      const locked = this.db.lockCdk(cdk.id, { orderId, email: slot.email });
-      if (locked.error) {
-        slot.submitting = false;
-        return { ok: false, error: locked.error, message: '兑换码状态变更，请刷新重试' };
-      }
-
       // 仅「未绑卡/新绑卡」模式从卡池原子取卡；「已有卡」模式跳过取卡，复用账号内已绑卡并记录尾号
       let acquired = null;
       if (!effectiveUseExistingCard) {
@@ -802,13 +680,12 @@ export class RedeemService {
           groupTag: plan.cardGroupTag || ''
         });
         if (acquired.error) {
-          this.db.releaseCdk(cdk.id);
           this._checkLowResourceAlerts();
           slot.submitting = false;
           return {
             ok: false,
             error: 'CARD_POOL_EMPTY',
-            message: '当前地区暂无可用支付卡库存，请联系管理员补充卡池后重试（您的 CDK 未被消耗）'
+            message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
           };
         }
       }
@@ -837,8 +714,8 @@ export class RedeemService {
         serviceType: 'gemini',
         orderMode: effectiveOrderMode,
         useExistingCard: effectiveUseExistingCard,
-        cdkId: cdk.id,
-        cdkCode: cdk.code,
+        cdkId: null,
+        cdkCode: '',
         planId: plan.id,
         planName: plan.name,
         upstreamPlanId: plan.upstreamPlanId,
@@ -862,7 +739,7 @@ export class RedeemService {
         cdkRefunded: false,
         cardDeclined: false,
         events: [
-          { at: nowIso, stage: 'INIT', detail: `CDK 验证通过 · 套餐 ${plan.name} · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
+          { at: nowIso, stage: 'INIT', detail: `个人直用建单 · 套餐 ${plan.name} · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
         ],
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -902,29 +779,23 @@ export class RedeemService {
             errorNote: created.detail || created.error
           });
         }
-        let cdkRefunded = false;
-        const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < this._getMaxCdkAutoRefunds();
-        if (canAutoRefund) {
-          cdkRefunded = this.db.releaseCdk(cdk.id);
-        }
         const failedOrder = this.db.updateOrder(order.id, (o) => {
           o.status = 'FAILED';
           o.stage = 'SUBMIT_FAILED';
           o.stageLabel = '上游建单失败';
           o.errorCode = created.error || 'UPSTREAM_CREATE_FAILED';
           o.errorMessage = created.detail || created.error || '上游接口拒绝创建订单';
-          o.cdkRefunded = cdkRefunded;
+          o.cdkRefunded = false;
           o.cardDeclined = declined;
           o.finishedAt = new Date().toISOString();
           o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: o.errorMessage });
         });
-        this._markCdkCooldown(cdk.code);
         this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
         this._checkLowResourceAlerts();
         return {
           ok: false,
           error: failedOrder.errorCode,
-          message: `${failedOrder.errorMessage}${cdkRefunded ? '（CDK 已自动退回可重试）' : (settings.autoRefundCdkOnFail ? '（该 CDK 已达自动退回上限，请联系客服核验）' : '')}`,
+          message: failedOrder.errorMessage,
           order: this.publicOrderView(failedOrder)
         };
       }
@@ -962,13 +833,8 @@ export class RedeemService {
     }
   }
 
-  // 5A. 提交 Gemini 云端免插件直登兑换单（白标 WebSocket 代理中转，零暴露上游）
-  async _submitCloudLoginRedemption({ normalizedCdk, countryCode, useExistingCard, cardLast4, settings }) {
-    const cdk = this.db.getCdkByCode(normalizedCdk);
-    if (!cdk || cdk.effectiveStatus !== 'unused') {
-      return { ok: false, error: 'CDK_NOT_AVAILABLE', message: '兑换码不可用或已被使用' };
-    }
-    const plan = this.db.getPlan(cdk.planId);
+  // 5A. 提交 Gemini 云端免插件直登开通单（白标 WebSocket 代理中转，零暴露上游）
+  async _submitCloudLoginRedemption({ plan, countryCode, useExistingCard, cardLast4, settings }) {
     if (!plan || !plan.enabled) {
       return { ok: false, error: 'PLAN_UNAVAILABLE', message: '对应套餐暂不可用' };
     }
@@ -989,8 +855,7 @@ export class RedeemService {
       return { ok: false, error: 'INVALID_CARD_LAST4', message: '指定已绑卡尾号必须为 4 位数字' };
     }
 
-    let resolvedCode = cdk.countryOverride
-      || (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
+    let resolvedCode = (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
       || 'JP';
     resolvedCode = String(resolvedCode).trim().toUpperCase();
     const country = this.db.getCountry(resolvedCode);
@@ -1001,11 +866,6 @@ export class RedeemService {
     const orderId = randomId('ord');
     const orderNo = generateOrderNo('gemini');
 
-    const locked = this.db.lockCdk(cdk.id, { orderId, email: '' });
-    if (locked.error) {
-      return { ok: false, error: locked.error, message: '兑换码状态变更，请刷新重试' };
-    }
-
     let acquired = null;
     if (!effectiveUseExistingCard) {
       acquired = this.db.acquireCardForOrder({
@@ -1013,12 +873,11 @@ export class RedeemService {
         groupTag: plan.cardGroupTag || ''
       });
       if (acquired.error) {
-        this.db.releaseCdk(cdk.id);
         this._checkLowResourceAlerts();
         return {
           ok: false,
           error: 'CARD_POOL_EMPTY',
-          message: '当前地区暂无可用支付卡库存，请联系管理员补充卡池后重试（您的 CDK 未被消耗）'
+          message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
         };
       }
     }
@@ -1048,8 +907,8 @@ export class RedeemService {
       authMode: 'cloud_login',
       orderMode: effectiveOrderMode,
       useExistingCard: effectiveUseExistingCard,
-      cdkId: cdk.id,
-      cdkCode: cdk.code,
+      cdkId: null,
+      cdkCode: '',
       planId: plan.id,
       planName: plan.name,
       upstreamPlanId: plan.upstreamPlanId,
@@ -1073,7 +932,7 @@ export class RedeemService {
       cdkRefunded: false,
       cardDeclined: false,
       events: [
-        { at: nowIso, stage: 'INIT', detail: `CDK 验证通过 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
+        { at: nowIso, stage: 'INIT', detail: `个人直用建单 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
       ],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1107,7 +966,6 @@ export class RedeemService {
           errorNote: created.detail || created.error || 'CLOUD_LOGIN_DISPATCH_FAILED'
         });
       }
-      const cdkRefunded = this.db.releaseCdk(cdk.id);
       const errCode = created.error || 'CLOUD_LOGIN_DISPATCH_FAILED';
       const errDetail = sanitizeCustomerReason(created.detail || created.message || '云端免插件节点分配失败，请稍后重试或改用插件模式');
       const failedOrder = this.db.updateOrder(order.id, (o) => {
@@ -1116,7 +974,7 @@ export class RedeemService {
         o.stageLabel = '云端登录节点分配失败';
         o.errorCode = errCode;
         o.errorMessage = errDetail;
-        o.cdkRefunded = cdkRefunded;
+        o.cdkRefunded = false;
         o.finishedAt = new Date().toISOString();
         o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: errDetail });
       });
@@ -1125,7 +983,7 @@ export class RedeemService {
       return {
         ok: false,
         error: errCode,
-        message: `${errDetail}${cdkRefunded ? '（CDK 未消耗，可直接重试）' : ''}`,
+        message: errDetail,
         order: this.publicOrderView(failedOrder)
       };
     }
@@ -1171,13 +1029,10 @@ export class RedeemService {
     };
   }
 
-  // 5B. 提交 ChatGPT 兑换单（对接 XY GPT 上游 /api/v1/subscribe）
-  async _submitGptRedemption({ cdk, plan, countryCode, gptSession, settings }) {
+  // 5B. 提交 ChatGPT 开通单（对接 XY GPT 上游 /api/v1/subscribe）
+  async _submitGptRedemption({ plan, countryCode, gptSession }) {
     if (!this.gptUpstream) {
       return { ok: false, error: 'GPT_UPSTREAM_NOT_READY', message: 'GPT 上游服务未初始化' };
-    }
-    if (!cdk || cdk.effectiveStatus !== 'unused') {
-      return { ok: false, error: 'CDK_NOT_AVAILABLE', message: '兑换码不可用或已被使用' };
     }
     if (!plan || !plan.enabled) {
       return { ok: false, error: 'PLAN_UNAVAILABLE', message: '对应套餐暂不可用' };
@@ -1204,8 +1059,7 @@ export class RedeemService {
       };
     }
 
-    let resolvedCode = cdk.countryOverride
-      || (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
+    let resolvedCode = (!plan.allowUserCountry ? plan.defaultCountry : (countryCode || plan.defaultCountry))
       || 'PH';
     resolvedCode = String(resolvedCode).trim().toUpperCase();
     const country = this.db.getCountry(resolvedCode);
@@ -1220,22 +1074,16 @@ export class RedeemService {
     const orderId = randomId('ord');
     const orderNo = generateOrderNo('gpt');
 
-    const locked = this.db.lockCdk(cdk.id, { orderId, email });
-    if (locked.error) {
-      return { ok: false, error: locked.error, message: '兑换码状态变更，请刷新重试' };
-    }
-
     const acquired = this.db.acquireCardForOrder({
       countryCode: effectiveCountryCode,
       groupTag: plan.cardGroupTag || ''
     });
     if (acquired.error) {
-      this.db.releaseCdk(cdk.id);
       this._checkLowResourceAlerts();
       return {
         ok: false,
         error: 'CARD_POOL_EMPTY',
-        message: '当前地区暂无可用支付卡库存，请联系管理员补充卡池后重试（您的 CDK 未被消耗）'
+        message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
       };
     }
 
@@ -1247,8 +1095,8 @@ export class RedeemService {
       serviceType: 'gpt',
       orderMode: 'new',
       useExistingCard: false,
-      cdkId: cdk.id,
-      cdkCode: cdk.code,
+      cdkId: null,
+      cdkCode: '',
       planId: plan.id,
       planName: plan.name,
       upstreamPlanId: plan.upstreamPlanId,
@@ -1273,7 +1121,7 @@ export class RedeemService {
       cdkRefunded: false,
       cardDeclined: false,
       events: [
-        { at: nowIso, stage: 'INIT', detail: `CDK 验证通过 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
+        { at: nowIso, stage: 'INIT', detail: `个人直用建单 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
       ],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1295,29 +1143,23 @@ export class RedeemService {
         declined,
         errorNote: created.detail || created.error
       });
-      let cdkRefunded = false;
-      const canAutoRefund = settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(cdk.id) < this._getMaxCdkAutoRefunds();
-      if (canAutoRefund) {
-        cdkRefunded = this.db.releaseCdk(cdk.id);
-      }
       const failedOrder = this.db.updateOrder(order.id, (o) => {
         o.status = 'FAILED';
         o.stage = 'SUBMIT_FAILED';
         o.stageLabel = 'GPT 上游建单失败';
         o.errorCode = created.error || 'GPT_UPSTREAM_CREATE_FAILED';
         o.errorMessage = created.detail || created.error || 'GPT 上游接口拒绝创建订单';
-        o.cdkRefunded = cdkRefunded;
+        o.cdkRefunded = false;
         o.cardDeclined = declined;
         o.finishedAt = new Date().toISOString();
         o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: o.errorMessage });
       });
-      this._markCdkCooldown(cdk.code);
       this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
       this._checkLowResourceAlerts();
       return {
         ok: false,
         error: failedOrder.errorCode,
-        message: `${failedOrder.errorMessage}${cdkRefunded ? '（CDK 已自动退回可重试）' : (settings.autoRefundCdkOnFail ? '（该 CDK 已达自动退回上限，请联系客服核验）' : '')}`,
+        message: failedOrder.errorMessage,
         order: this.publicOrderView(failedOrder)
       };
     }
@@ -1481,12 +1323,13 @@ export class RedeemService {
     const order = this.db.getOrder(orderId);
     if (!order || ['SUCCESS', 'FAILED', 'CANCELLED'].includes(order.status)) return order;
     this.cloudLoginRelays.delete(String(order.orderNo || '').toUpperCase());
-    const settings = this.db.getRawSettings();
 
     const detectedLast4 = extractUpstreamCardLast4(upstreamOrder);
 
     if (classified.state === 'SUCCESS') {
-      this.db.markCdkUsed(order.cdkId, { email: upstreamOrder?.email || order.email });
+      if (order.cdkId) {
+        this.db.markCdkUsed(order.cdkId, { email: upstreamOrder?.email || order.email });
+      }
       if (order.cardId) {
         this.db.finalizeCardUsage(order.cardId, { succeeded: true });
       }
@@ -1530,10 +1373,11 @@ export class RedeemService {
     }
 
     let cdkRefunded = false;
-    const canAutoRefund = classified.state === 'CANCELLED'
-      || (settings.autoRefundCdkOnFail && this._countCdkAutoRefunds(order.cdkId) < this._getMaxCdkAutoRefunds());
-    if (canAutoRefund) {
-      cdkRefunded = this.db.releaseCdk(order.cdkId);
+    if (order.cdkId) {
+      const settings = this.db.getRawSettings();
+      if (classified.state === 'CANCELLED' || settings.autoRefundCdkOnFail) {
+        cdkRefunded = this.db.releaseCdk(order.cdkId);
+      }
     }
 
     const failed = this.db.updateOrder(order.id, (o) => {
@@ -1558,11 +1402,10 @@ export class RedeemService {
       o.events.push({
         at: o.finishedAt,
         stage: o.status,
-        detail: `${o.errorMessage}${cdkRefunded ? '（CDK 已自动释放可重试）' : ''}`
+        detail: o.errorMessage
       });
     });
 
-    this._markCdkCooldown(failed.cdkCode);
     this.telegram.notifyOrderFailed(failed).catch(() => {});
     this._checkLowResourceAlerts();
     return failed;
@@ -1593,10 +1436,6 @@ export class RedeemService {
     const cardStats = this.db.getCardStats();
     if (settings.lowCardThreshold > 0 && cardStats.remainingUses <= settings.lowCardThreshold) {
       this.telegram.notifyLowCard(cardStats, settings.lowCardThreshold).catch(() => {});
-    }
-    const unusedCdks = this.db.getUnusedCdkCount();
-    if (settings.lowCdkThreshold > 0 && unusedCdks <= settings.lowCdkThreshold) {
-      this.telegram.notifyLowCdk(unusedCdks, settings.lowCdkThreshold).catch(() => {});
     }
   }
 

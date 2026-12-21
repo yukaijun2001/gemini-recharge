@@ -2,11 +2,15 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   config: null,
-  verified: null,
+  allPlans: [],
+  countries: [],
+  selectedPlan: null,
+  activePlanGroup: '',
   selectedCountry: '',
   slot: null,
   sessionEmail: null,
   activeOrder: null,
+  recentOrders: [],
   orderPollTimer: null,
   slotPollTimer: null,
   extConnected: false,
@@ -61,10 +65,16 @@ function toast(msg, kind = 'info') {
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    const nextTarget = encodeURIComponent(location.pathname || '/gemini');
+    location.replace(`/admin?next=${nextTarget}`);
+    throw new Error(data.message || '请先登录后再使用');
+  }
   if (!res.ok) {
     throw new Error(data.message || data.error || `请求失败 (${res.status})`);
   }
@@ -156,6 +166,9 @@ function switchView(view) {
     b.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   ['redeem', 'lookup', 'guide'].forEach((v) => $(`view-${v}`).classList.toggle('hidden', v !== view));
+  if (view === 'lookup') {
+    loadRecentOrders();
+  }
 }
 
 function setStep(stepNum) {
@@ -168,6 +181,7 @@ function setStep(stepNum) {
   if (stepNum !== 2 && location.search) {
     try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   }
+  window.LeiBoxUI?.syncAllGlassTabs?.();
 }
 
 // ---------- Render Helpers ----------
@@ -224,7 +238,7 @@ function renderOrderCard(order) {
       </div>
 
       <div class="order-grid">
-        <div class="order-cell"><span>兑换码</span><strong class="mono">${esc(order.cdkCode)}</strong></div>
+        ${order.cdkCode ? `<div class="order-cell"><span>历史 CDK</span><strong class="mono">${esc(order.cdkCode)}</strong></div>` : ''}
         <div class="order-cell"><span>订阅套餐</span><strong>${esc(order.planName)}</strong></div>
         <div class="order-cell"><span>${order.serviceType === 'gpt' ? 'ChatGPT 账号' : 'Google 账号'}</span><strong class="mono">${esc(order.email || '同步中')}</strong></div>
         <div class="order-cell"><span>开通地区</span><strong>${esc(order.countryName || order.countryCode)}${order.lockedRegion ? `（支付锁区：${esc(order.lockedRegion)}）` : ''}</strong></div>
@@ -240,7 +254,7 @@ function renderOrderCard(order) {
           </div>
           <div>密码仅直接提交至 Google 官方页面，平台不存储您的账号密码；完成登录后将继续开通订阅流程。</div>
           <div class="three-ds-support-actions">
-            ${canReopenCloud ? `<button class="btn btn-primary btn-sm" type="button" data-reopen-cloud-login="1">打开 / 继续云端登录窗口</button>` : '<span class="muted">如不小心关闭了当前页面导致窗口断开，请等待超时释放 CDK 后重新发起</span>'}
+            ${canReopenCloud ? `<button class="btn btn-primary btn-sm" type="button" data-reopen-cloud-login="1">打开 / 继续云端登录窗口</button>` : '<span class="muted">如不小心关闭了当前页面导致窗口断开，可稍后重新发起开通</span>'}
           </div>
         </div>
       ` : ''}
@@ -277,12 +291,12 @@ function renderOrderCard(order) {
         <div class="notice-bar is-danger ${order.errorCode === 'REGION_LOCKED' || is3dsFailed ? 'is-warn-tag' : ''}" style="margin-bottom:12px;${is3dsFailed ? 'flex-direction:column;align-items:flex-start;gap:8px;' : ''}">
           <div class="three-ds-support-head">
             <span class="notice-tag">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : (is3dsFailed ? '3DS 验证未完成' : '失败原因')}</span>
-            <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}${order.cdkRefunded ? ' · 您的 CDK 已自动释放，可重新提交兑换。' : ''}</span>
+            <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}</span>
           </div>
           ${is3dsFailed ? `
             <div class="three-ds-support-actions">
               <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
-              ${support ? `<a class="btn btn-primary btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">联系客服人工处理 (${esc(support.raw)})</a>` : '<span class="muted">请联系客服提供订单号协助人工验证订阅付款</span>'}
+              <a class="btn btn-primary btn-sm" href="/admin">前往管理后台处理</a>
             </div>
           ` : ''}
         </div>
@@ -308,11 +322,18 @@ async function loadPublicConfig() {
   try {
     const data = await api('/api/public/config');
     state.config = data;
+    state.countries = data.countries || [];
     const s = data.settings || {};
-    document.title = s.siteName || 'Gemini AI 自助兑换中心';
-    $('site-name').textContent = s.siteName || 'Gemini AI 自助兑换中心';
+    document.title = s.siteName || 'Google AI 个人订阅开通台';
+    $('site-name').textContent = s.siteName || 'Google AI 个人订阅开通台';
+    if ($('mobile-site-name')) $('mobile-site-name').textContent = s.siteName || 'Google AI 个人开通台';
     $('site-subtitle').textContent = s.siteSubtitle || '';
-    $('footer-copy').textContent = `${s.siteName || 'Gemini AI 自助兑换中心'} · 全自动 CDK 兑换系统`;
+    $('footer-copy').textContent = `${s.siteName || 'Google AI 个人订阅开通台'} · 个人直用自动开通工作台`;
+
+    if (data.admin?.username) {
+      $('portal-user-name').textContent = data.admin.username;
+      $('portal-user-badge')?.classList.remove('hidden');
+    }
 
     if (s.announcement) {
       $('announcement-text').textContent = s.announcement;
@@ -321,6 +342,10 @@ async function loadPublicConfig() {
     if (s.extensionDownloadUrl) {
       $('ext-download-btn').href = s.extensionDownloadUrl;
       $('ext-download-btn').classList.remove('hidden');
+      if ($('side-ext-download-btn')) {
+        $('side-ext-download-btn').href = s.extensionDownloadUrl;
+        $('side-ext-download-btn').classList.remove('hidden');
+      }
     }
     if (s.supportContact) {
       $('support-link').href = s.supportContact.startsWith('http') ? s.supportContact : `https://t.me/${s.supportContact.replace(/^@/, '')}`;
@@ -356,6 +381,16 @@ async function loadPublicConfig() {
     const plans = data.plans || [];
     state.allPlans = plans;
     renderPlanGroups(plans);
+    if (plans.length > 0) {
+      const preferred = (state.selectedPlan && plans.find((p) => p.id === state.selectedPlan.id))
+        || plans.find((p) => getPlanGroupKey(p) === state.activePlanGroup)
+        || plans[0];
+      selectPlan(preferred.id, { keepStep: true });
+    } else {
+      state.selectedPlan = null;
+      $('selected-plan-box')?.classList.add('hidden');
+      $('empty-plan-notice')?.classList.remove('hidden');
+    }
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -405,89 +440,107 @@ function renderPlanGroups(plans) {
     }
   }
   const visiblePlans = buckets.get(state.activePlanGroup) || [];
-  $('plans-strip').innerHTML = visiblePlans.map((p) => `
-    <div class="plan-mini">
-      <div class="plan-mini-top">
-        <h3>${esc(p.name)}</h3>
-        ${p.badge ? `<span class="pill pill-accent">${esc(p.badge)}</span>` : ''}
+  $('plans-strip').innerHTML = visiblePlans.map((p) => {
+    const selected = state.selectedPlan?.id === p.id;
+    const isGpt = (p.serviceType || 'gemini') === 'gpt';
+    const serviceLabel = isGpt ? 'ChatGPT' : (p.orderMode && p.orderMode !== 'new' ? 'Gemini 升级' : 'Google AI');
+    const metricText = p.displayPrice || p.storage || (isGpt ? 'Plus / Pro' : 'AI Plan');
+    const subText = p.displayPrice && p.storage ? p.storage : describePlanMode(p);
+    const chipText = selected ? '已选中当前套餐' : (p.badge || (isGpt ? 'Session 直通' : '一键开通'));
+    return `
+    <button class="plan-mini ${selected ? 'is-selected' : ''}" type="button" data-select-plan="${esc(p.id)}" aria-pressed="${selected ? 'true' : 'false'}">
+      <div class="plan-mini-stage">
+        <div class="plan-stage-top">
+          <span class="plan-stage-service">${esc(serviceLabel)}</span>
+          ${selected ? '<span class="pill pill-ok">已选中</span>' : (p.defaultCountry ? `<span class="pill mono">${esc(p.defaultCountry)}</span>` : '')}
+        </div>
+        <div class="plan-stage-center">
+          <div class="plan-stage-metric">${esc(metricText)}</div>
+          <div class="plan-stage-sub">${esc(subText)}</div>
+        </div>
+        <div class="plan-stage-top" style="justify-content:center;">
+          <span class="plan-stage-chip">${esc(chipText)}</span>
+        </div>
       </div>
-      <div class="plan-mini-meta">${esc(p.storage || '')}${p.displayPrice ? ` · ${esc(p.displayPrice)}` : ''}</div>
-      <p>${esc(p.description || '')}</p>
-    </div>
-  `).join('');
+      <div class="plan-mini-caption">
+        <div class="plan-mini-top">
+          <h3>${esc(p.name)}</h3>
+          ${p.badge && !selected ? `<span class="pill">${esc(p.badge)}</span>` : ''}
+        </div>
+        <p>${esc(p.description || '')}</p>
+      </div>
+    </button>
+  `;
+  }).join('');
+  window.LeiBoxUI?.syncAllGlassTabs?.();
 }
 
-async function handleVerifyCdk() {
-  const code = $('cdk-input').value.trim().toUpperCase();
-  if (!code) return toast('请输入 CDK 兑换码', 'bad');
-  const btn = $('btn-verify-cdk');
-  btn.disabled = true;
-  btn.textContent = '验证中...';
-  try {
-    const res = await api('/api/public/cdk/verify', {
-      method: 'POST',
-      body: JSON.stringify({ code })
-    });
-    state.verified = res;
+function describePlanMode(plan) {
+  if ((plan?.serviceType || 'gemini') === 'gpt') {
+    return `ChatGPT 直通${plan.defaultCurrency ? ` · ${plan.defaultCurrency}` : ''}`;
+  }
+  const modeMap = { new: '新购开通', upgrade_annual: '同套餐升级年付', upgrade_ultra: '升级 Ultra' };
+  const bindMap = { pool_card: '卡池绑卡', existing_card: '账号已有卡', auto: '已有卡/新绑卡自选' };
+  return `${modeMap[plan?.orderMode || 'new'] || '新购开通'} · ${bindMap[plan?.cardBindMode || 'pool_card'] || '卡池绑卡'}`;
+}
 
-    if (res.alreadyRedeemed && res.order) {
-      toast('检测到该 CDK 已有兑换记录，正在展示实时进度', 'ok');
-      showLiveOrder(res.order);
-      return;
-    }
+function selectPlan(planId, { keepStep = false } = {}) {
+  const plan = (state.allPlans || []).find((p) => p.id === planId);
+  if (!plan) return;
+  state.selectedPlan = plan;
+  state.activePlanGroup = getPlanGroupKey(plan);
+  $('empty-plan-notice')?.classList.add('hidden');
+  $('selected-plan-box')?.classList.remove('hidden');
+  $('v-plan-name').textContent = plan.name;
+  $('v-plan-id').textContent = plan.upstreamPlanId || plan.id;
+  $('v-plan-desc').textContent = plan.description || '点击下方按钮进入账号授权与自动开通流程。';
+  $('v-plan-storage').textContent = plan.storage || plan.displayPrice || '-';
+  $('v-plan-mode').textContent = describePlanMode(plan);
+  if (plan.badge) {
+    $('v-plan-badge').textContent = plan.badge;
+    $('v-plan-badge').classList.remove('hidden');
+  } else {
+    $('v-plan-badge').classList.add('hidden');
+  }
 
-    $('verified-box').classList.remove('hidden');
-    $('v-plan-name').textContent = res.plan.name;
-    $('v-cdk-code').textContent = res.cdk.code;
-    $('v-plan-desc').textContent = res.plan.description || '';
-    $('v-plan-storage').textContent = res.plan.storage || '-';
-    $('v-cdk-expires').textContent = res.cdk.expiresAt ? fmtTime(res.cdk.expiresAt) : '长期有效';
-    if (res.plan.badge) {
-      $('v-plan-badge').textContent = res.plan.badge;
-      $('v-plan-badge').classList.remove('hidden');
-    } else {
-      $('v-plan-badge').classList.add('hidden');
-    }
-
-    const countries = res.countries || [];
-    state.selectedCountry = res.plan.defaultCountry || countries[0]?.code || 'JP';
-    if (res.plan.allowUserCountry && countries.length > 0) {
-      $('v-country-select').classList.remove('hidden');
-      $('v-country-locked').classList.add('hidden');
-      $('v-country-select').innerHTML = countries.map((c) => `
-        <option value="${esc(c.code)}" ${c.code === state.selectedCountry ? 'selected' : ''}>
-          ${esc(c.flag || '')} ${esc(c.name)} (${esc(c.code)})
-        </option>
-      `).join('');
-    } else {
-      const matched = countries.find((c) => c.code === state.selectedCountry);
-      $('v-country-select').classList.add('hidden');
-      $('v-country-locked').classList.remove('hidden');
-      $('v-country-locked').textContent = matched ? `${matched.flag || ''} ${matched.name} (${matched.code})` : state.selectedCountry;
-    }
-    $('btn-to-step-2').textContent = res.plan.serviceType === 'gpt'
-      ? '下一步：粘贴 ChatGPT Session →'
-      : '下一步：授权 Google 账号 →';
-    state.activePlanGroup = getPlanGroupKey(res.plan);
-    if (Array.isArray(state.allPlans)) renderPlanGroups(state.allPlans);
-    toast('CDK 验证通过，请选择地区后进入下一步', 'ok');
-  } catch (err) {
-    $('verified-box').classList.add('hidden');
-    toast(err.message, 'bad');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '验证兑换码';
+  const countries = state.countries || [];
+  state.selectedCountry = plan.defaultCountry || countries[0]?.code || (plan.serviceType === 'gpt' ? 'PH' : 'JP');
+  if (plan.allowUserCountry && countries.length > 0) {
+    $('v-country-select').classList.remove('hidden');
+    $('v-country-locked').classList.add('hidden');
+    $('v-country-select').innerHTML = countries.map((c) => `
+      <option value="${esc(c.code)}" ${c.code === state.selectedCountry ? 'selected' : ''}>
+        ${esc(c.flag || '')} ${esc(c.name)} (${esc(c.code)})
+      </option>
+    `).join('');
+  } else {
+    const matched = countries.find((c) => c.code === state.selectedCountry);
+    $('v-country-select').classList.add('hidden');
+    $('v-country-locked').classList.remove('hidden');
+    $('v-country-locked').textContent = matched ? `${matched.flag || ''} ${matched.name} (${matched.code})` : state.selectedCountry;
+  }
+  $('btn-to-step-2').textContent = plan.serviceType === 'gpt'
+    ? '下一步：粘贴 ChatGPT Session →'
+    : '下一步：授权 Google 账号 →';
+  renderPlanGroups(state.allPlans);
+  if (!keepStep) {
+    stopSlotPolling();
+    state.slot = null;
+    state.sessionEmail = null;
+    setStep(1);
   }
 }
 
 async function enterStep2() {
-  if (!state.verified) return;
+  if (!state.selectedPlan) {
+    toast('请先选择要开通的订阅套餐', 'bad');
+    return;
+  }
   if (!$('v-country-select').classList.contains('hidden')) {
     state.selectedCountry = $('v-country-select').value;
   }
-  const plan = state.verified.plan || {};
+  const plan = state.selectedPlan;
   const isGpt = plan.serviceType === 'gpt';
-  $('s2-cdk').textContent = state.verified.cdk.code;
   $('s2-plan').textContent = plan.name;
   $('s2-country').textContent = state.selectedCountry;
 
@@ -536,7 +589,7 @@ async function enterStep2() {
   try {
     const res = await api('/api/public/session/slot', {
       method: 'POST',
-      body: JSON.stringify({ cdkCode: state.verified.cdk.code })
+      body: JSON.stringify({ planId: plan.id })
     });
     state.slot = res.slot;
     state.sessionEmail = null;
@@ -641,7 +694,7 @@ async function refreshCloudLoginStatus({ notify = false } = {}) {
 }
 
 function resolveUpgradeOptions() {
-  const plan = state.verified?.plan || {};
+  const plan = state.selectedPlan || {};
   const isUpgrade = plan.orderMode && plan.orderMode !== 'new';
   let useExistingCard;
   let cardLast4;
@@ -852,7 +905,7 @@ function bindCloudCanvasEvents() {
 }
 
 async function handleSubmitCloudRedeem() {
-  if (!state.verified) return;
+  if (!state.selectedPlan) return;
   const upg = resolveUpgradeOptions();
   if (upg.error) return toast(upg.error, 'bad');
   const btn = $('btn-submit-cloud-redeem');
@@ -862,7 +915,7 @@ async function handleSubmitCloudRedeem() {
     const res = await api('/api/public/redeem', {
       method: 'POST',
       body: JSON.stringify({
-        cdkCode: state.verified.cdk.code,
+        planId: state.selectedPlan.id,
         authMode: 'cloud_login',
         countryCode: state.selectedCountry,
         ...(upg.useExistingCard !== undefined ? { useExistingCard: upg.useExistingCard } : {}),
@@ -908,7 +961,7 @@ async function refreshActiveOrderNow() {
 }
 
 function syncUpgradeCardUi() {
-  const plan = state.verified?.plan;
+  const plan = state.selectedPlan;
   if (!plan || plan.orderMode === 'new') return;
   const useExisting = plan.cardBindMode === 'existing_card'
     || (plan.cardBindMode !== 'pool_card' && $('upgrade-mode-existing')?.checked);
@@ -952,7 +1005,7 @@ function markSessionReady(email) {
   state.sessionEmail = email;
   $('ready-email').textContent = email;
   $('session-ready-bar').classList.remove('hidden');
-  toast(`账号 ${email} 授权成功！点击「立即兑换并开通订阅」继续`, 'ok');
+  toast(`账号 ${email} 授权成功！点击「立即开通订阅」继续`, 'ok');
 }
 
 async function handleExtSync(email, btn) {
@@ -1014,8 +1067,8 @@ async function handleManualCookies() {
 }
 
 async function handleSubmitRedeem() {
-  if (!state.verified || !state.slot) return;
-  const plan = state.verified.plan || {};
+  if (!state.selectedPlan || !state.slot) return;
+  const plan = state.selectedPlan;
   const isUpgrade = plan.orderMode && plan.orderMode !== 'new';
   let useExistingCard;
   let cardLast4;
@@ -1038,7 +1091,7 @@ async function handleSubmitRedeem() {
     const res = await api('/api/public/redeem', {
       method: 'POST',
       body: JSON.stringify({
-        cdkCode: state.verified.cdk.code,
+        planId: plan.id,
         slotId: state.slot.id,
         countryCode: state.selectedCountry,
         ...(useExistingCard !== undefined ? { useExistingCard } : {}),
@@ -1051,12 +1104,12 @@ async function handleSubmitRedeem() {
     toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
-    btn.textContent = '立即兑换并开通订阅';
+    btn.textContent = '立即开通订阅';
   }
 }
 
 async function handleSubmitGptRedeem() {
-  if (!state.verified) return;
+  if (!state.selectedPlan) return;
   const raw = ($('gpt-session-input')?.value || '').trim();
   if (!raw) return toast('请先粘贴 ChatGPT Session JSON', 'bad');
   let parsed;
@@ -1075,18 +1128,18 @@ async function handleSubmitGptRedeem() {
     const res = await api('/api/public/redeem', {
       method: 'POST',
       body: JSON.stringify({
-        cdkCode: state.verified.cdk.code,
+        planId: state.selectedPlan.id,
         countryCode: state.selectedCountry,
         gptSession: parsed
       })
     });
-    toast('ChatGPT 兑换订单已提交，正在为您自动开通', 'ok');
+    toast('ChatGPT 订单已提交，正在为您自动开通', 'ok');
     showLiveOrder(res.order);
   } catch (err) {
     toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
-    btn.textContent = '立即兑换并开通 ChatGPT 订阅';
+    btn.textContent = '立即开通 ChatGPT 订阅';
   }
 }
 
@@ -1130,7 +1183,7 @@ function startOrderPolling(orderNo) {
 
 async function handleLookup() {
   const q = $('lookup-input').value.trim();
-  if (!q) return toast('请输入订单号或 CDK 兑换码', 'bad');
+  if (!q) return toast('请输入订单号', 'bad');
   const btn = $('btn-lookup');
   btn.disabled = true;
   btn.textContent = '查询中...';
@@ -1144,6 +1197,44 @@ async function handleLookup() {
   } finally {
     btn.disabled = false;
     btn.textContent = '立即查询';
+  }
+}
+
+async function loadRecentOrders() {
+  const box = $('recent-orders-list');
+  if (!box) return;
+  try {
+    const res = await api('/api/public/orders/recent');
+    const list = res.orders || [];
+    state.recentOrders = list;
+    if (!list.length) {
+      box.innerHTML = '<div class="muted">暂无个人订单记录</div>';
+      return;
+    }
+    const pillMap = {
+      SUCCESS: ['pill-ok', '成功'],
+      FAILED: ['pill-bad', '失败'],
+      CANCELLED: ['pill-bad', '已取消'],
+      RUNNING: ['pill-accent', '进行中'],
+      SUBMITTING: ['pill-warn', '提交中']
+    };
+    box.innerHTML = list.map((o) => {
+      const [cls, txt] = pillMap[o.status] || ['pill-warn', o.status];
+      return `<button class="recent-order-row" type="button" data-open-order="${esc(o.orderNo)}">
+        <div class="recent-order-main">
+          <span class="pill ${cls}">${esc(txt)}</span>
+          <strong class="mono">${esc(o.orderNo)}</strong>
+          <span>${esc(o.planName)}</span>
+        </div>
+        <div class="recent-order-sub muted">
+          <span class="mono">${esc(o.email || '-')}</span>
+          <span>${esc(o.countryCode || '-')}</span>
+          <span>${esc(fmtTime(o.createdAt))}</span>
+        </div>
+      </button>`;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
   }
 }
 
@@ -1174,11 +1265,10 @@ function applyPortalTheme(mode) {
   const safe = PORTAL_THEME_MODES.includes(mode) ? mode : 'auto';
   const resolved = safe === 'auto' ? (portalDarkMq.matches ? 'dark' : 'light') : safe;
   document.documentElement.dataset.theme = resolved;
-  const btn = $('theme-toggle');
-  if (btn) {
+  document.querySelectorAll('[data-theme-toggle], #theme-toggle').forEach((btn) => {
     btn.innerHTML = PORTAL_THEME_SVGS[safe];
     btn.title = PORTAL_THEME_TITLES[safe];
-  }
+  });
 }
 
 portalDarkMq.addEventListener?.('change', () => {
@@ -1187,15 +1277,23 @@ portalDarkMq.addEventListener?.('change', () => {
   }
 });
 
-$('theme-toggle').addEventListener('click', () => {
+function cyclePortalTheme() {
   const cur = localStorage.getItem('portal_theme') || 'auto';
   const next = PORTAL_THEME_MODES[(PORTAL_THEME_MODES.indexOf(cur) + 1) % PORTAL_THEME_MODES.length];
   localStorage.setItem('portal_theme', next);
   applyPortalTheme(next);
+}
+
+document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+  btn.addEventListener('click', cyclePortalTheme);
 });
 
-$('btn-verify-cdk').addEventListener('click', handleVerifyCdk);
-$('cdk-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleVerifyCdk(); });
+document.querySelectorAll('[data-portal-logout]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    location.replace('/admin');
+  });
+});
 $('btn-to-step-2').addEventListener('click', enterStep2);
 $('btn-back-step-1').addEventListener('click', () => { stopSlotPolling(); setStep(1); });
 $('btn-check-ext-slot')?.addEventListener('click', async () => {
@@ -1253,22 +1351,37 @@ $('btn-new-redeem').addEventListener('click', () => {
   stopOrderPolling();
   stopSlotPolling();
   closeCloudLoginModal({ disconnect: true, clearSession: true });
-  state.verified = null;
   state.slot = null;
   state.sessionEmail = null;
   state.activeOrder = null;
-  $('cdk-input').value = '';
-  $('verified-box').classList.add('hidden');
+  $('session-ready-bar')?.classList.add('hidden');
   setStep(1);
 });
 $('btn-lookup').addEventListener('click', handleLookup);
 $('lookup-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleLookup(); });
+$('btn-refresh-recent-orders')?.addEventListener('click', loadRecentOrders);
 
 document.addEventListener('click', (e) => {
+  const selectPlanBtn = e.target.closest('[data-select-plan]');
+  if (selectPlanBtn) {
+    selectPlan(selectPlanBtn.dataset.selectPlan);
+    return;
+  }
   const groupBtn = e.target.closest('[data-plan-group]');
   if (groupBtn) {
     state.activePlanGroup = groupBtn.dataset.planGroup;
-    if (Array.isArray(state.allPlans)) renderPlanGroups(state.allPlans);
+    const firstInGroup = (state.allPlans || []).find((p) => getPlanGroupKey(p) === state.activePlanGroup);
+    if (firstInGroup) {
+      selectPlan(firstInGroup.id, { keepStep: true });
+    } else if (Array.isArray(state.allPlans)) {
+      renderPlanGroups(state.allPlans);
+    }
+    return;
+  }
+  const openOrderBtn = e.target.closest('[data-open-order]');
+  if (openOrderBtn) {
+    $('lookup-input').value = openOrderBtn.dataset.openOrder;
+    handleLookup();
     return;
   }
   const reopenCloudBtn = e.target.closest('[data-reopen-cloud-login]');

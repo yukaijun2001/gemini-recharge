@@ -11,6 +11,7 @@ import { RedeemService } from './services/redeem-service.js';
 import { attachCloudLoginWsProxy } from './services/cloud-login-proxy.js';
 import { mountPublicRoutes } from './routes/public.js';
 import { mountAdminRoutes } from './routes/admin.js';
+import { getAdminSessionFromRequest } from './utils/admin-auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -126,9 +127,13 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
     getRuntimeInfo
   });
 
-  // 前台页面（兼容 / 与 /gemini，参考 ai20x.pro/gemini）
-  app.get(['/', '/gemini', '/redeem'], (_req, res) => {
-    res.sendFile(path.join(publicDir, 'index.html'));
+  // 个人直用工作台（需先登录后直接进入；未登录自动跳转 /admin）
+  app.get(['/', '/gemini', '/redeem'], (req, res) => {
+    if (!getAdminSessionFromRequest(req, db)) {
+      const nextTarget = req.path === '/' ? '/gemini' : req.path;
+      return res.redirect(302, `/admin?next=${encodeURIComponent(nextTarget)}`);
+    }
+    return res.sendFile(path.join(publicDir, 'index.html'));
   });
 
   // 管理后台
@@ -152,7 +157,7 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
       restartHandler = typeof fn === 'function' ? fn : null;
     }
   };
-  app.attachCloudLoginWsProxy = (httpServer) => attachCloudLoginWsProxy(httpServer, { redeemService, upstream });
+  app.attachCloudLoginWsProxy = (httpServer) => attachCloudLoginWsProxy(httpServer, { redeemService, upstream, db });
   return app;
 }
 
@@ -174,8 +179,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.log('============================================================');
   }
   const server = app.listen(port, host, () => {
-    console.log(`Gemini CDK 兑换平台已启动: http://${host}:${port}/gemini`);
-    console.log(`管理后台地址:              http://${host}:${port}/admin`);
+    console.log(`个人订阅开通工作台（需登录）: http://${host}:${port}/gemini`);
+    console.log(`登录与管理后台地址:          http://${host}:${port}/admin`);
   });
   app.attachCloudLoginWsProxy(server);
   app.portal.setSelfRestartHandler(() => {

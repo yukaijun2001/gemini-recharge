@@ -3,56 +3,107 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Gemini AI 自助兑换中心</title>
+  <title>Google AI 个人订阅开通台</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
-  <link rel="stylesheet" href="/assets/tokens.css?v=1.2.5b">
-  <link rel="stylesheet" href="/assets/portal.css?v=1.2.5b">
+  <link rel="stylesheet" href="/assets/tokens.css?v=1.4.0">
+  <link rel="stylesheet" href="/assets/portal.css?v=1.4.0">
 </head>
 <body>
-  <div class="bg-grid" aria-hidden="true"></div>
-
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="/gemini">
-        <span class="brand-mark" aria-hidden="true">
-          <img src="/assets/brand-logo.svg" alt="" width="36" height="36">
-        </span>
-        <div class="brand-copy">
-          <div class="brand-name" id="site-name">Gemini AI 自助兑换中心</div>
-          <div class="brand-sub" id="site-subtitle">Google AI Pro / Ultra 专属 CDK 自动开通</div>
-        </div>
-      </a>
-
-      <nav class="nav-tabs" role="tablist" aria-label="主导航">
-        <button class="nav-tab active" data-view="redeem" type="button" role="tab" aria-selected="true">
-          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4"/><path d="M15 12h2"/></svg>
-          <span>CDK 兑换</span>
-        </button>
-        <button class="nav-tab" data-view="lookup" type="button" role="tab" aria-selected="false">
-          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span>进度查询</span>
-        </button>
-        <button class="nav-tab" data-view="guide" type="button" role="tab" aria-selected="false">
-          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span>使用教程</span>
-        </button>
-      </nav>
-
-      <div class="topbar-actions">
-        <span class="ext-badge" id="ext-badge" title="浏览器插件检测状态">
-          <span class="dot"></span>
-          <span id="ext-badge-text">检测插件中...</span>
-        </span>
-        <a class="btn btn-ghost btn-sm hidden" id="ext-download-btn" target="_blank" rel="noopener">
-          <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
-          <span>下载插件</span>
-        </a>
-        <button class="icon-btn" id="theme-toggle" type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
-      </div>
+  <!-- Mobile Sticky Header (<1024px, LeiBox Style) -->
+  <header class="lb-mobile-header">
+    <a class="lb-brand" href="/gemini">
+      <span class="lb-brand-mark" aria-hidden="true">
+        <img src="/assets/brand-logo.svg" alt="" width="28" height="28">
+      </span>
+      <span class="lb-brand-title" id="mobile-site-name">Google AI 个人开通台</span>
+    </a>
+    <div class="lb-mobile-actions">
+      <a class="lb-pill-btn" href="/admin">后台</a>
+      <button class="lb-icon-btn" id="mobile-theme-toggle" data-theme-toggle type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
+      <button class="lb-icon-btn" data-drawer-toggle type="button" aria-label="打开导航菜单" aria-expanded="false">
+        <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
+      </button>
     </div>
   </header>
 
-  <main class="container main-wrap">
+  <div class="lb-drawer-backdrop" aria-hidden="true"></div>
+
+  <!-- Floating Rounded Glass Sidebar (LeiBox Navigation) -->
+  <aside class="lb-sidebar" aria-label="侧边导航">
+    <div class="lb-sidebar-head">
+      <a class="lb-brand" href="/gemini">
+        <span class="lb-brand-mark" aria-hidden="true">
+          <img src="/assets/brand-logo.svg" alt="" width="28" height="28">
+        </span>
+        <span class="lb-brand-text">
+          <span class="lb-brand-title" id="site-name">Google AI 个人订阅开通台</span>
+          <span class="lb-brand-sub" id="site-subtitle">个人专属一键自动开通工作台</span>
+        </span>
+      </a>
+    </div>
+
+    <nav class="lb-sidebar-nav" role="tablist" aria-label="主导航">
+      <div class="lb-nav-group">
+        <div class="lb-nav-group-label">工作台</div>
+        <button class="lb-nav-item nav-tab active" data-view="redeem" type="button" role="tab" aria-selected="true">
+          <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>直接开通</span>
+        </button>
+        <button class="lb-nav-item nav-tab" data-view="lookup" type="button" role="tab" aria-selected="false">
+          <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>订单记录</span>
+        </button>
+        <button class="lb-nav-item nav-tab" data-view="guide" type="button" role="tab" aria-selected="false">
+          <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>使用教程</span>
+        </button>
+      </div>
+
+      <div class="lb-nav-group">
+        <div class="lb-nav-group-label">快速切换</div>
+        <a class="lb-nav-item is-accent" href="/admin">
+          <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>管理后台</span>
+        </a>
+        <a class="lb-nav-item hidden" id="side-ext-download-btn" target="_blank" rel="noopener">
+          <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+          <span>下载浏览器插件</span>
+        </a>
+      </div>
+    </nav>
+
+    <div class="lb-sidebar-foot">
+      <div class="lb-user-card hidden" id="portal-user-badge" title="当前已登录个人账号">
+        <span class="lb-user-meta">
+          <span class="dot"></span>
+          <span id="portal-user-name">admin</span>
+        </span>
+        <span class="pill pill-ok">个人直用</span>
+      </div>
+      <button class="btn btn-ghost btn-sm full" id="side-portal-logout" data-portal-logout type="button">退出登录</button>
+    </div>
+  </aside>
+
+  <!-- Floating Top-Right Utility Capsule (LeiBox Iconic Pill) -->
+  <div class="lb-floating-bar" aria-label="快捷工具栏">
+    <span class="ext-badge" id="ext-badge" title="浏览器插件检测状态">
+      <span class="dot"></span>
+      <span id="ext-badge-text">检测插件中...</span>
+    </span>
+    <a class="lb-pill-btn hidden" id="ext-download-btn" target="_blank" rel="noopener">
+      <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+      <span>下载插件</span>
+    </a>
+    <a class="lb-pill-btn" href="/admin">管理后台</a>
+    <span class="lb-bar-sep" aria-hidden="true"></span>
+    <button class="lb-icon-btn" id="theme-toggle" data-theme-toggle type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
+    <button class="lb-icon-btn" id="btn-portal-logout" data-portal-logout type="button" title="退出登录" aria-label="退出登录">
+      <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+    </button>
+  </div>
+
+  <main class="lb-main">
+    <div class="lb-container">
     <div class="notice-bar hidden" id="announcement-bar" role="status">
       <span class="notice-tag">公告</span>
       <span id="announcement-text"></span>
@@ -66,47 +117,34 @@
       <p id="maintenance-text">系统正在升级维护，请稍后再试。</p>
     </div>
 
-    <!-- 主兑换视图 -->
+    <!-- 主开通视图 -->
     <section id="view-redeem">
-      <div class="hero-banner">
-        <img class="hero-banner-media" src="/assets/images/hero-fintech-banner.jpg" alt="" aria-hidden="true" loading="eager">
-        <div class="hero-banner-scrim" aria-hidden="true"></div>
-        <div class="hero-banner-content">
-          <div class="hero-pill">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            <span>24H 全自动结算 · 一单一会话 · 零密码存储</span>
-          </div>
-          <h1>输入 CDK，一键开通 <span class="hero-accent">Google AI &amp; ChatGPT</span> 订阅</h1>
-          <p class="hero-desc">支持 Google AI 新购/升级年付/升级 Ultra（兼容已有卡与未绑卡）及 ChatGPT Plus / Pro 自动兑换，全程一单一会话、零密码存储。</p>
-          <div class="hero-metrics" aria-label="服务保障指标">
-            <div class="hero-metric">
-              <span class="hero-metric-val mono">AES-256</span>
-              <span class="hero-metric-label">会话隔离即用即毁</span>
-            </div>
-            <div class="hero-metric-sep" aria-hidden="true"></div>
-            <div class="hero-metric">
-              <span class="hero-metric-val mono">20–90s</span>
-              <span class="hero-metric-label">全自动通道激活</span>
-            </div>
-            <div class="hero-metric-sep" aria-hidden="true"></div>
-            <div class="hero-metric">
-              <span class="hero-metric-val mono">Auto-Refund</span>
-              <span class="hero-metric-label">异常自动释放 CDK</span>
-            </div>
-          </div>
+      <header class="portal-header">
+        <h1>订阅开通工作台</h1>
+        <p class="portal-header-desc">个人直用模式（CDK 已禁用）。支持 Google AI 新购 / 升级年付 / 升级 Ultra 与 ChatGPT Plus / Pro 一键自动开通，全程一单一会话、零密码存储。</p>
+        <div class="portal-header-meta" aria-label="服务保障指标">
+          <span class="lb-dot-status">
+            <span class="lb-dot-pulse" aria-hidden="true"></span>
+            <span>个人专属在线</span>
+          </span>
+          <span class="pill mono">AES-256 会话隔离</span>
+          <span class="pill mono">20–90s 自动激活</span>
+          <span class="pill">免 CDK 直用</span>
         </div>
-      </div>
+      </header>
 
-      <!-- 支持套餐分组切换与展示条 -->
-      <div class="plans-group-tabs hidden" id="plans-group-tabs" role="tablist" aria-label="套餐分组"></div>
+      <!-- 支持套餐分组切换（LeiBox Liquid Glass Tabs）与 3 列展示卡片 -->
+      <div class="plans-toolbar">
+        <div class="plans-group-tabs lb-glass-tabs hidden" id="plans-group-tabs" role="tablist" aria-label="套餐分组"></div>
+      </div>
       <div class="plans-strip" id="plans-strip"></div>
 
-      <!-- 主兑换卡片 -->
+      <!-- 主开通卡片 -->
       <div class="card redeem-card">
-        <div class="stepper" id="redeem-stepper" aria-label="兑换流程">
+        <div class="stepper" id="redeem-stepper" aria-label="开通流程">
           <div class="step active" data-step="1">
             <span class="step-num mono">01</span>
-            <span class="step-label">验证兑换码</span>
+            <span class="step-label">选择套餐与地区</span>
           </div>
           <div class="step-line" aria-hidden="true"></div>
           <div class="step" data-step="2">
@@ -120,30 +158,25 @@
           </div>
         </div>
 
-        <!-- Step 1: CDK Verify -->
+        <!-- Step 1: Plan & Country Select -->
         <div class="step-panel" id="panel-step-1">
-          <div class="field-group">
-            <label for="cdk-input">请输入您的 CDK 兑换码</label>
-            <div class="input-row">
-              <input id="cdk-input" class="input input-lg mono cdk-code-input" type="text" placeholder="例如：GMN-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
-              <button id="btn-verify-cdk" class="btn btn-primary btn-lg" type="button">验证兑换码</button>
-            </div>
-            <div class="field-hint">若该兑换码已提交过订单，验证后将自动跳转至实时进度页面。</div>
+          <div class="empty-plan-notice hidden" id="empty-plan-notice">
+            <p class="muted">当前还没有可用的启用套餐，请先前往 <a href="/admin">管理后台 → 套餐管理</a> 启用或同步套餐。</p>
           </div>
 
-          <div class="verified-box hidden" id="verified-box">
+          <div class="verified-box" id="selected-plan-box">
             <div class="verified-head">
               <div class="verified-title-row">
-                <span class="pill pill-ok">CDK 有效</span>
-                <strong id="v-plan-name" class="v-plan-title"></strong>
+                <span class="pill pill-ok">个人直用</span>
+                <strong id="v-plan-name" class="v-plan-title">加载套餐中...</strong>
                 <span id="v-plan-badge" class="pill pill-accent hidden"></span>
               </div>
-              <span class="v-code-chip mono" id="v-cdk-code"></span>
+              <span class="v-code-chip mono" id="v-plan-id">-</span>
             </div>
-            <p class="v-desc" id="v-plan-desc"></p>
+            <p class="v-desc" id="v-plan-desc">点击上方任意套餐卡片即可切换，确认地区后直接进入账号授权与自动开通。</p>
             <div class="v-meta-grid">
               <div class="v-meta">
-                <span class="meta-label">存储空间</span>
+                <span class="meta-label">存储空间 / 权益</span>
                 <strong id="v-plan-storage">-</strong>
               </div>
               <div class="v-meta">
@@ -154,12 +187,12 @@
                 </div>
               </div>
               <div class="v-meta">
-                <span class="meta-label">有效期</span>
-                <strong id="v-cdk-expires" class="tabular-nums">长期有效</strong>
+                <span class="meta-label">办理模式</span>
+                <strong id="v-plan-mode">个人直用 · 免 CDK</strong>
               </div>
             </div>
             <div class="step-actions">
-              <button id="btn-to-step-2" class="btn btn-primary btn-lg full-btn" type="button">下一步：授权 Google 账号 →</button>
+              <button id="btn-to-step-2" class="btn btn-action btn-lg full-btn" type="button">下一步：授权 Google 账号 →</button>
             </div>
           </div>
         </div>
@@ -167,10 +200,10 @@
         <!-- Step 2: Account Auth -->
         <div class="step-panel hidden" id="panel-step-2">
           <div class="summary-mini">
-            <span class="summary-item"><span class="muted">当前 CDK</span><code id="s2-cdk" class="mono"></code></span>
             <span class="summary-item"><span class="muted">套餐</span><strong id="s2-plan"></strong></span>
             <span class="summary-item"><span class="muted">地区</span><strong id="s2-country" class="mono"></strong></span>
-            <button class="link-btn" id="btn-back-step-1" type="button">更换 CDK</button>
+            <span class="summary-item"><span class="muted">模式</span><span class="pill pill-ok">个人直用</span></span>
+            <button class="link-btn" id="btn-back-step-1" type="button">更换套餐</button>
           </div>
 
           <div id="gemini-upgrade-box" class="verified-box hidden" style="margin-bottom:14px;">
@@ -197,7 +230,7 @@
           </div>
 
           <div id="gemini-auth-wrap">
-          <div class="auth-mode-tabs" role="tablist">
+          <div class="auth-mode-tabs lb-glass-tabs" role="tablist">
             <button class="auth-tab active" data-auth-mode="ext" type="button" role="tab">
               <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
               <span>插件推送授权（推荐）</span>
@@ -245,7 +278,7 @@
                 </div>
               </div>
               <div class="step-actions" style="margin-top:12px;">
-                <button id="btn-submit-cloud-redeem" class="btn btn-primary btn-lg full-btn" type="button">立即开启云端登录并开通订阅</button>
+                <button id="btn-submit-cloud-redeem" class="btn btn-action btn-lg full-btn" type="button">立即开启云端登录并开通订阅</button>
               </div>
             </div>
           </div>
@@ -270,7 +303,7 @@
               <span class="pill pill-ok">账号已授权就绪</span>
               <strong id="ready-email" class="mono"></strong>
             </div>
-            <button id="btn-submit-redeem" class="btn btn-primary btn-lg" type="button">立即兑换并开通订阅</button>
+            <button id="btn-submit-redeem" class="btn btn-action btn-lg" type="button">立即开通订阅</button>
           </div>
           </div>
 
@@ -286,7 +319,7 @@
               <div id="gpt-session-preview" class="field-hint" style="margin-top:6px;">请粘贴包含 accessToken 或 sessionToken 的完整 JSON 对象。</div>
             </div>
             <div class="step-actions">
-              <button id="btn-submit-gpt-redeem" class="btn btn-primary btn-lg full-btn" type="button">立即兑换并开通 ChatGPT 订阅</button>
+              <button id="btn-submit-gpt-redeem" class="btn btn-action btn-lg full-btn" type="button">立即开通 ChatGPT 订阅</button>
             </div>
           </div>
         </div>
@@ -296,18 +329,18 @@
           <div id="live-order-box"></div>
           <div class="step-actions between">
             <button id="btn-refresh-order" class="btn btn-ghost" type="button">手动刷新状态</button>
-            <button id="btn-new-redeem" class="btn btn-secondary" type="button">兑换新的 CDK</button>
+            <button id="btn-new-redeem" class="btn btn-secondary" type="button">继续开通新订阅</button>
           </div>
         </div>
       </div>
 
-      <!-- 兑换前必读说明 -->
+      <!-- 开通前必读说明 -->
       <details class="card precheck-card" open>
         <summary class="precheck-summary">
           <div class="precheck-head">
-            <span class="pill pill-warn">兑换前必读</span>
+            <span class="pill pill-warn">开通前必读</span>
             <strong>充值操作说明与避坑提示</strong>
-            <span class="muted">全自动充值，如遇异常失败请联系客服处理</span>
+            <span class="muted">个人直用模式 · 如遇 3DS 或锁区卡单请前往管理后台处理</span>
           </div>
           <span class="precheck-toggle">收起 / 展开</span>
         </summary>
@@ -316,30 +349,30 @@
             <div class="precheck-block">
               <h4>1. 充值方式与账号要求</h4>
               <ul class="precheck-list">
-                <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装配套浏览器插件；在浏览器打开 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 登录要充值的谷歌账号后，验证 CDK 并在第 2 步<strong>点开浏览器右上角插件，选中账号并点击「推送选中账号」</strong>自动绑定（免复制粘贴，安全便捷）。</li>
+                <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装配套浏览器插件；在浏览器打开 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 登录要充值的谷歌账号后，直接选择套餐进入第 2 步，<strong>点开浏览器右上角插件，选中账号并点击「推送选中账号」</strong>自动绑定（免复制粘贴，安全便捷）。</li>
                 <li><strong>卡付带账单，会员不可覆盖</strong>：目标谷歌账号当前不能已有生效中的 Google AI（Gemini）/ Google One 会员订阅。</li>
-                <li><strong>清理旧付款卡</strong>：账号里已绑定其他付款卡可能导致无法充值，请先在谷歌账号「付款和订阅」中移除后再兑换。</li>
-                <li><strong>避免触发购买密码复验（reauth）</strong>：若账号很久未重新验证密码，或 Google Play 开启了「购买时需要身份验证」，订阅环节可能要求重新输密码导致失败。建议推送前先在当前 Chrome 重新登录/验证一次密码（保持 15 分钟内的新鲜登录态），并在 <a href="https://play.google.com/settings" target="_blank" rel="noopener">Google Play 设置</a> 中关闭「购买时验证」后再推送兑换。</li>
+                <li><strong>清理旧付款卡</strong>：账号里已绑定其他付款卡可能导致无法充值，请先在谷歌账号「付款和订阅」中移除后再开通。</li>
+                <li><strong>避免触发购买密码复验（reauth）</strong>：若账号很久未重新验证密码，或 Google Play 开启了「购买时需要身份验证」，订阅环节可能要求重新输密码导致失败。建议推送前先在当前 Chrome 重新登录/验证一次密码（保持 15 分钟内的新鲜登录态），并在 <a href="https://play.google.com/settings" target="_blank" rel="noopener">Google Play 设置</a> 中关闭「购买时验证」后再推送开通。</li>
                 <li><strong>个别账号拒付</strong>：如遇风控拒付可重试 1–2 次；多次失败请更换谷歌账号充值。</li>
                 <li><strong>Antigravity 资格说明</strong>：不保证开通后可使用 Antigravity，Antigravity 权限由 Google 按账号资格独立判定。</li>
               </ul>
             </div>
             <div class="precheck-block">
-              <h4>2. 提示「有支付资料限制兑换」处理步骤（Gemini）</h4>
+              <h4>2. 提示「有支付资料限制」处理步骤（Gemini）</h4>
               <ol class="precheck-steps">
-                <li>浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">https://payments.google.com/</a>（登录要兑换的 Google 账号）；</li>
+                <li>浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">https://payments.google.com/</a>（登录要开通的 Google 账号）；</li>
                 <li>点击顶部菜单的 <strong>「设置（Settings）」</strong>；</li>
                 <li>滑到页面最底部，找到并点击 <strong>「关闭付款资料（Close payments profile）」</strong>；</li>
                 <li>按提示验证密码、任选一个原因并确认关闭（如顶部有多个付款资料，请逐个关闭）；</li>
-                <li>关闭完成后，回到 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新页面，重新点开插件推送/刷新账号回到兑换页重新提交即可。</li>
+                <li>关闭完成后，回到 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新页面，重新点开插件推送/刷新账号回到本页重新提交即可。</li>
               </ol>
             </div>
             <div class="precheck-block">
-              <h4>3. ChatGPT 兑换操作与注意事项</h4>
+              <h4>3. ChatGPT 开通操作与注意事项</h4>
               <ul class="precheck-list">
                 <li><strong>获取 Session JSON</strong>：在浏览器登录 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 后，新开标签页访问 <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener">chatgpt.com/api/auth/session</a>，按 <code>Ctrl+A</code> 全选并 <code>Ctrl+C</code> 复制完整 JSON（须包含 <code>accessToken</code> 或 <code>sessionToken</code>）。</li>
                 <li><strong>账号状态要求</strong>：目标 ChatGPT 账号需可正常访问且当前未处于同套餐冲突订阅状态；同一账号同一套餐不要重复提交。</li>
-                <li><strong>排队与自动退回</strong>：提交后系统自动调度卡池并进入全自动结算队列，完成后刷新 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 即可生效；如遇异常或超时未完成，CDK 将按站点策略自动退回可重试。</li>
+                <li><strong>自动排队激活</strong>：提交后系统自动调度卡池并进入全自动结算队列，完成后刷新 <a href="https://chatgpt.com/" target="_blank" rel="noopener">chatgpt.com</a> 即可生效；可在「订单记录」随时查看状态。</li>
               </ul>
             </div>
           </div>
@@ -351,14 +384,23 @@
     <section id="view-lookup" class="hidden">
       <div class="card lookup-card">
         <div class="section-head">
-          <h2>订单与兑换进度查询</h2>
-          <p class="muted">输入您的 CDK 兑换码或订单号（如 GM2026... / GP2026...），即可实时查看开通状态与执行日志。</p>
+          <h2>个人订单与进度查询</h2>
+          <p class="muted">输入订单号（如 GM2026... / GP2026...），或直接点击下方最近个人订单查看实时状态与执行日志。</p>
         </div>
         <div class="input-row">
-          <input id="lookup-input" class="input input-lg mono" type="text" placeholder="输入订单号或 CDK 兑换码">
+          <input id="lookup-input" class="input input-lg mono" type="text" placeholder="输入订单号（如 GM2026... / GP2026...）">
           <button id="btn-lookup" class="btn btn-primary btn-lg" type="button">立即查询</button>
         </div>
         <div id="lookup-result" class="lookup-result hidden"></div>
+        <div class="recent-orders-section">
+          <div class="recent-orders-head">
+            <h3>最近个人订单</h3>
+            <button id="btn-refresh-recent-orders" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
+          </div>
+          <div id="recent-orders-list" class="recent-orders-list">
+            <div class="muted">正在加载最近订单...</div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -366,14 +408,14 @@
     <section id="view-guide" class="hidden">
       <div class="card guide-card" style="margin-bottom:20px;">
         <div class="section-head">
-          <h2>Google AI（Gemini）自助兑换与升级指南</h2>
+          <h2>Google AI（Gemini）个人直用与升级指南</h2>
           <p class="muted">支持新购（Plus / Pro / Ultra）及升级（同套餐升年付 / 升级 Ultra，兼容已有卡与未绑卡），全程免密隔离。</p>
         </div>
         <div class="guide-grid">
           <div class="guide-item">
             <div class="guide-num mono">01</div>
-            <h3>验证 CDK 并确认模式</h3>
-            <p>输入购买的 Gemini CDK 并选择开通地区。若为<strong>升级套餐</strong>，第 2 步可选择「账号已有卡（复用已绑卡并自动记录尾号）」或「账号未绑卡（卡池自动绑卡）」。</p>
+            <h3>选择套餐与地区</h3>
+            <p>登录后无需 CDK，直接选择目标 Gemini 套餐与开通地区。若为<strong>升级套餐</strong>，第 2 步可选择「账号已有卡（复用已绑卡并自动记录尾号）」或「账号未绑卡（卡池自动绑卡）」。</p>
           </div>
           <div class="guide-item">
             <div class="guide-num mono">02</div>
@@ -387,15 +429,15 @@
           </div>
           <div class="guide-item">
             <div class="guide-num mono">04</div>
-            <h3>异常保护与锁区/3DS 处理</h3>
-            <p>若遇支付锁区或发卡行 3DS 验证，订单会实时提示并通知管理员协助处理；其他非拒付异常将自动释放 CDK，可直接重试。</p>
+            <h3>锁区与 3DS 处理</h3>
+            <p>若遇支付锁区或发卡行 3DS 验证，订单会实时提示并同步至管理后台，直接进入管理后台「开通订单」即可审批放行或完成人工 3DS 验证。</p>
           </div>
         </div>
       </div>
 
       <div class="card guide-card">
         <div class="section-head">
-          <h2>ChatGPT（Plus / Pro）自助兑换指南</h2>
+          <h2>ChatGPT（Plus / Pro）个人直用指南</h2>
           <p class="muted">无需提供 ChatGPT 密码，通过官方 Session JSON 一次性授权，系统自动调度卡池完成订阅。</p>
         </div>
         <div class="guide-grid">
@@ -411,31 +453,30 @@
           </div>
           <div class="guide-item">
             <div class="guide-num mono">03</div>
-            <h3>验证 GPT CDK 并粘贴提交</h3>
-            <p>在本站输入 ChatGPT 对应的 CDK 兑换码并验证通过后，进入第 2 步将完整 Session JSON 粘贴到输入框，确认预览识别出邮箱后点击「立即兑换并开通 ChatGPT 订阅」。</p>
+            <h3>选择 GPT 套餐并粘贴提交</h3>
+            <p>切换至「ChatGPT 订阅」分组选中对应套餐并进入第 2 步，将完整 Session JSON 粘贴到输入框，确认预览识别出邮箱后点击「立即开通 ChatGPT 订阅」。</p>
           </div>
           <div class="guide-item">
             <div class="guide-num mono">04</div>
             <h3>等待自动激活与结果查询</h3>
-            <p>订单提交后会自动排队并执行扣款开通，页面每 10 秒自动刷新进度；也可随时通过订单号（<code>GP2026...</code>）或 CDK 在「进度查询」中查看。如失败或超时未完成，CDK 会自动退回。</p>
+            <p>订单提交后会自动排队并执行扣款开通，页面会自动刷新进度；也可随时在「订单记录」通过订单号（<code>GP2026...</code>）或最近订单列表查看详情。</p>
           </div>
         </div>
       </div>
     </section>
-  </main>
 
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
+    <footer class="lb-footer">
+      <div class="lb-footer-brand">
         <img src="/assets/brand-logo.svg" alt="" width="20" height="20">
-        <span id="footer-copy">Gemini AI 自助兑换中心 · 全自动订阅开通服务</span>
+        <span id="footer-copy">Google AI 个人订阅开通台 · 个人直用自动开通工作台</span>
       </div>
-      <div class="footer-links">
+      <div class="lb-footer-links">
         <a id="support-link" class="hidden" target="_blank" rel="noopener">联系客服</a>
         <a href="/admin">管理后台</a>
       </div>
+    </footer>
     </div>
-  </footer>
+  </main>
 
   <!-- 云端免插件登录画布弹窗（仅交互 Google 登录页，完成后自动隐藏断开） -->
   <div id="cloud-login-modal" class="cloud-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
@@ -467,6 +508,7 @@
   </div>
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <script src="/assets/portal.js?v=1.3.0"></script>
+  <script src="/assets/leibox-ui.js?v=1.4.0"></script>
+  <script src="/assets/portal.js?v=1.4.0"></script>
 </body>
 </html>

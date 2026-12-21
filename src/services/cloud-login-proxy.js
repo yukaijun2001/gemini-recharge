@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
+import { getAdminSessionFromRequest } from '../utils/admin-auth.js';
 
 function rejectUpgrade(socket, statusCode = 403, message = 'Forbidden') {
   try {
@@ -16,11 +17,14 @@ function rejectUpgrade(socket, statusCode = 403, message = 'Forbidden') {
  *              -> 隧道直连上游 ws(s)://<上游主站>/ws/orders/:upstreamOrderId/cloud-login?token=<upstreamOrderToken>
  * 全程零暴露上游域名、API Key 与上游订单令牌，且兼容在线一键更新（无需新增 npm 依赖）。
  */
-export function attachCloudLoginWsProxy(httpServer, { redeemService, upstream } = {}) {
+export function attachCloudLoginWsProxy(httpServer, { redeemService, upstream, db } = {}) {
   if (!httpServer || httpServer.__cdkCloudLoginWsAttached) return;
   httpServer.__cdkCloudLoginWsAttached = true;
 
   httpServer.on('upgrade', (req, clientSocket, head) => {
+    if (db && !getAdminSessionFromRequest(req, db)) {
+      return rejectUpgrade(clientSocket, 401, 'Unauthorized');
+    }
     let url;
     try {
       url = new URL(req.url || '/', 'http://127.0.0.1');

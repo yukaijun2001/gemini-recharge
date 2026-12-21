@@ -172,63 +172,72 @@ export class TelegramNotifier {
 
   notifyOrderCreated(order) {
     const { svc, mode, last4 } = this._formatOrderMeta(order);
-    return this.notify('orderCreated', [
-      `🆕 <b>收到新的 ${svc} CDK 兑换订单</b>`,
+    const lines = [
+      `🆕 <b>收到新的 ${svc} 订阅开通订单</b>`,
       `订单号：<code>${escapeHtml(order.orderNo)}</code>`,
-      `CDK：<code>${escapeHtml(order.cdkCode)}</code>`,
       `套餐：${escapeHtml(order.planName)} (${escapeHtml(order.upstreamPlanId)}) · ${escapeHtml(mode)}`,
       `账号：<code>${escapeHtml(order.email || '待确认')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}`
-    ]);
+    ];
+    if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
+    return this.notify('orderCreated', lines);
   }
 
   notifyOrderSuccess(order) {
     const { svc, mode, last4 } = this._formatOrderMeta(order);
-    return this.notify('orderSuccess', [
+    const lines = [
       `✅ <b>${svc} 订阅开通成功</b>`,
       `订单号：<code>${escapeHtml(order.orderNo)}</code>`,
-      `CDK：<code>${escapeHtml(order.cdkCode)}</code>`,
       `套餐：${escapeHtml(order.planName)} · ${escapeHtml(mode)}`,
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}`
-    ]);
+    ];
+    if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
+    return this.notify('orderSuccess', lines);
   }
 
   notifyOrderFailed(order) {
     const { svc, mode, last4 } = this._formatOrderMeta(order);
-    return this.notify('orderFailed', [
-      `❌ <b>${svc} 兑换订单执行失败</b>`,
+    const lines = [
+      `❌ <b>${svc} 订阅开通订单执行失败</b>`,
       `订单号：<code>${escapeHtml(order.orderNo)}</code>`,
-      `CDK：<code>${escapeHtml(order.cdkCode)}</code>（${order.cdkRefunded ? '已自动退回可重试' : '未自动退回'}）`,
       `套餐：${escapeHtml(order.planName)} · ${escapeHtml(mode)}`,
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}${order.cardDeclined ? ' ⚠️ <b>已标记拒付停用</b>' : ''}`,
       `原因：${escapeHtml(order.errorMessage || order.errorCode || '未知错误')}`
-    ]);
+    ];
+    if (order.cdkCode) {
+      lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>（${order.cdkRefunded ? '已退回' : '未退回'}）`);
+    }
+    return this.notify('orderFailed', lines);
   }
 
   notifyOrderThreeDs(order) {
-    return this.notify('orderThreeDs', [
+    const lines = [
       '🔐 <b>发卡行触发 3DS 安全验证（需人工处理）</b>',
       `订单号：<code>${escapeHtml(order.orderNo)}</code>`,
-      `CDK：<code>${escapeHtml(order.cdkCode)}</code> · 套餐：${escapeHtml(order.planName)}`,
+      `套餐：${escapeHtml(order.planName)}`,
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>`,
-      '请尽快登录管理后台「兑换订单」点击【人工 3DS 验证】完成发卡行验证并继续订阅付款。'
-    ]);
+      '请尽快登录管理后台「开通订单」点击【人工 3DS 验证】完成发卡行验证并继续订阅付款。'
+    ];
+    if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
+    return this.notify('orderThreeDs', lines);
   }
 
   notifyOrderRegionLock(order) {
     const locked = order.lockedRegion || order.regionConfirm?.lockedRegion || '未知';
-    return this.notify('orderRegionLock', [
-      '🌍 <b>兑换订单遇到支付锁区（已卡单待管理员审批）</b>',
+    const lines = [
+      '🌍 <b>订阅订单遇到支付锁区（已卡单待审批）</b>',
       `订单号：<code>${escapeHtml(order.orderNo)}</code>`,
-      `CDK：<code>${escapeHtml(order.cdkCode)}</code> · 套餐：${escapeHtml(order.planName)}`,
+      `套餐：${escapeHtml(order.planName)}`,
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `下单地区：<b>${escapeHtml(order.countryCode)}</b> → 实际支付锁区：<b>${escapeHtml(locked)}</b>`,
       `卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>`,
-      `该账号仅允许在锁定地区 <b>${escapeHtml(locked)}</b> 提交订阅付款，请登录管理后台「兑换订单」点击【锁区审批】选择继续执行或取消退回 CDK。`
-    ]);
+      `该账号仅允许在锁定地区 <b>${escapeHtml(locked)}</b> 提交订阅付款，请登录管理后台「开通订单」点击【锁区审批】选择继续执行或取消订单。`
+    ];
+    if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
+    return this.notify('orderRegionLock', lines);
   }
 
   notifyLowCard(stats, threshold) {

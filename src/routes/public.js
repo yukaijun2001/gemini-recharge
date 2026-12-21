@@ -1,4 +1,5 @@
 import express from 'express';
+import { createRequireAdmin } from '../utils/admin-auth.js';
 
 function clientIp(req) {
   return String(req.ip || req.socket?.remoteAddress || 'unknown').trim();
@@ -68,48 +69,19 @@ function createMissGuard({ windowMs = 15 * 60 * 1000, maxMisses = 10, error = 'T
 }
 
 export function mountPublicRoutes({ app, db, redeemService }) {
-  const verifyLimiter = createRateLimiter({ windowMs: 60_000, max: 10, message: 'CDK 验证过于频繁，请 1 分钟后再试' });
-  const slotLimiter = createRateLimiter({ windowMs: 60_000, max: 8, message: '创建授权会话过于频繁，请稍后再试' });
-  const cookieLimiter = createRateLimiter({ windowMs: 60_000, max: 10, message: '提交 Cookie 过于频繁，请稍后再试' });
-  const redeemLimiter = createRateLimiter({ windowMs: 60_000, max: 5, message: '提交兑换过于频繁，请稍后再试' });
-  const lookupLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '订单查询过于频繁，请稍后再试' });
-
-  // 全局（跨 IP）突发熔断，防止代理池分布式爆破 CDK / 订单号
-  const globalVerifyHits = { count: 0, resetAt: Date.now() + 60_000 };
-  const globalLookupHits = { count: 0, resetAt: Date.now() + 60_000 };
-  const globalGuard = (bucket, maxPerMin) => (_req, res, next) => {
-    const now = Date.now();
-    if (bucket.resetAt <= now) {
-      bucket.count = 0;
-      bucket.resetAt = now + 60_000;
-    }
-    bucket.count += 1;
-    if (bucket.count > maxPerMin) {
-      return res.status(429).json({ ok: false, error: 'GLOBAL_RATE_LIMITED', message: '当前访问量过大，请 1 分钟后再试' });
-    }
-    return next();
-  };
-
-  const cdkBruteGuard = createMissGuard({
-    windowMs: 15 * 60 * 1000,
-    maxMisses: 6,
-    error: 'CDK_BRUTEFORCE_BLOCKED',
-    message: '连续输入无效 CDK 次数过多，当前 IP 已临时限制 15 分钟'
-  });
-  const lookupBruteGuard = createMissGuard({
-    windowMs: 15 * 60 * 1000,
-    maxMisses: 8,
-    error: 'LOOKUP_BRUTEFORCE_BLOCKED',
-    message: '连续查询无效订单次数过多，当前 IP 已临时限制 15 分钟'
-  });
+  const requireAdmin = createRequireAdmin(db);
+  const slotLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '创建授权会话过于频繁，请稍后再试' });
+  const cookieLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '提交 Cookie 过于频繁，请稍后再试' });
+  const redeemLimiter = createRateLimiter({ windowMs: 60_000, max: 15, message: '提交开通请求过于频繁，请稍后再试' });
+  const lookupLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: '订单查询过于频繁，请稍后再试' });
   const fakeOrderGuard = createMissGuard({
     windowMs: 15 * 60 * 1000,
-    maxMisses: 4,
+    maxMisses: 12,
     error: 'FAKE_ORDER_BLOCKED',
     message: '检测到连续异常/无效账号提交，当前 IP 已临时限制 15 分钟'
   });
 
-  app.get('/api/public/config', async (_req, res) => {
+  app.get('/api/public/config', requireAdmin, async (req, res) => {
     const settings = db.getPublicSettings();
     const plans = db.listPlans({ onlyEnabled: true }).map((p) => ({
       id: p.id,
@@ -134,40 +106,32 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       currency: c.currency
     }));
     const cloudLogin = await redeemService.getCloudLoginPublicStatus();
-    res.json({ settings, plans, countries, cloudLogin });
+    res.json({ settings, plans, countries, cloudLogin, admin: req.admin });
   });
 
-  app.get('/api/public/cloud-login/status', lookupLimiter, async (_req, res) => {
+  app.get('/api/public/cloud-login/status', requireAdmin, lookupLimiter, async (_req, res) => {
     const cloudLogin = await redeemService.getCloudLoginPublicStatus({ forceRefresh: true });
     return res.json({ ok: true, cloudLogin });
   });
 
-  app.post('/api/public/cdk/verify', globalGuard(globalVerifyHits, 120), verifyLimiter, express.json({ limit: '8kb' }), (req, res) => {
-    if (cdkBruteGuard.isBlocked(req)) return cdkBruteGuard.reject(res);
-    const code = String(req.body?.code || '').trim();
-    if (!code) return res.status(400).json({ ok: false, error: 'CDK_REQUIRED', message: '请输入 CDK 兑换码' });
-    const result = redeemService.verifyCdk(code);
-    if (!result.ok) {
-      if (result.error === 'CDK_NOT_FOUND') cdkBruteGuard.recordMiss(req);
-      return res.status(400).json(result);
-    }
-    cdkBruteGuard.clear(req);
-    return res.json(result);
+  app.post('/api/public/cdk/verify', requireAdmin, (_req, res) => {
+    return res.status(410).json({
+      ok: false,
+      error: 'CDK_DISABLED',
+      message: 'CDK 功能已禁用，请直接选择套餐开通'
+    });
   });
 
-  app.post('/api/public/session/slot', slotLimiter, express.json({ limit: '8kb' }), async (req, res) => {
-    if (cdkBruteGuard.isBlocked(req)) return cdkBruteGuard.reject(res);
-    const cdkCode = String(req.body?.cdkCode || '').trim();
-    if (!cdkCode) return res.status(400).json({ ok: false, error: 'CDK_REQUIRED', message: '缺少 CDK 兑换码' });
-    const result = await redeemService.createRedeemSlot({ cdkCode });
+  app.post('/api/public/session/slot', requireAdmin, slotLimiter, express.json({ limit: '8kb' }), async (req, res) => {
+    const planId = String(req.body?.planId || '').trim();
+    const result = await redeemService.createRedeemSlot({ planId });
     if (!result.ok) {
-      if (result.error === 'CDK_NOT_FOUND') cdkBruteGuard.recordMiss(req);
       return res.status(result.error === 'UPSTREAM_UNREACHABLE' ? 502 : 400).json(result);
     }
     return res.status(201).json(result);
   });
 
-  app.post('/api/public/session/:slotId/cookies', cookieLimiter, express.json({ limit: '8mb' }), async (req, res) => {
+  app.post('/api/public/session/:slotId/cookies', requireAdmin, cookieLimiter, express.json({ limit: '8mb' }), async (req, res) => {
     if (fakeOrderGuard.isBlocked(req)) return fakeOrderGuard.reject(res);
     if (db.getRawSettings().extensionOnlyAuth !== false) {
       return res.status(403).json({
@@ -195,22 +159,21 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     return res.json(result);
   });
 
-  app.get('/api/public/session/:slotId', lookupLimiter, async (req, res) => {
+  app.get('/api/public/session/:slotId', requireAdmin, lookupLimiter, async (req, res) => {
     const result = await redeemService.getSlotStatus(req.params.slotId);
     if (!result.ok) return res.status(result.error === 'SLOT_EXPIRED' ? 410 : 400).json(result);
     return res.json(result);
   });
 
-  app.post('/api/public/redeem', redeemLimiter, express.json({ limit: '128kb' }), async (req, res) => {
-    if (cdkBruteGuard.isBlocked(req)) return cdkBruteGuard.reject(res);
+  app.post('/api/public/redeem', requireAdmin, redeemLimiter, express.json({ limit: '128kb' }), async (req, res) => {
     if (fakeOrderGuard.isBlocked(req)) return fakeOrderGuard.reject(res);
-    const { cdkCode, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession } = req.body ?? {};
+    const { planId, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession } = req.body ?? {};
     const isCloudLogin = String(authMode || '').trim().toLowerCase() === 'cloud_login';
-    if (!cdkCode || (!slotId && !gptSession && !isCloudLogin)) {
-      return res.status(400).json({ ok: false, error: 'MISSING_FIELDS', message: '缺少兑换码或账号授权信息' });
+    if (!planId || (!slotId && !gptSession && !isCloudLogin)) {
+      return res.status(400).json({ ok: false, error: 'MISSING_FIELDS', message: '缺少订阅套餐或账号授权信息' });
     }
     const result = await redeemService.submitRedemption({
-      cdkCode,
+      planId,
       slotId,
       authMode: isCloudLogin ? 'cloud_login' : 'extension',
       countryCode,
@@ -219,9 +182,6 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       gptSession
     });
     if (!result.ok) {
-      if (result.error === 'CDK_NOT_FOUND') {
-        cdkBruteGuard.recordMiss(req);
-      }
       if ([
         'INVALID_EMAIL',
         'GPT_SESSION_REQUIRED',
@@ -238,29 +198,32 @@ export function mountPublicRoutes({ app, db, redeemService }) {
         : result.error === 'CLOUD_LOGIN_NOT_AUTHORIZED' ? 403
         : result.error === 'SLOT_EXPIRED' ? 410
         : result.error === 'SLOT_BUSY' || result.error === 'EMAIL_ORDER_IN_PROGRESS' || result.error === 'CLOUD_LOGIN_ALREADY_ACTIVE' ? 409
-        : result.error === 'EMAIL_FAIL_LIMIT_REACHED' || result.error === 'CDK_RETRY_COOLDOWN' || result.error === 'CLOUD_LOGIN_BUSY' || result.error === 'CLOUD_LOGIN_COOLDOWN' ? 429
+        : result.error === 'EMAIL_FAIL_LIMIT_REACHED' || result.error === 'CLOUD_LOGIN_BUSY' || result.error === 'CLOUD_LOGIN_COOLDOWN' ? 429
         : 400;
       return res.status(status).json(result);
     }
-    cdkBruteGuard.clear(req);
     fakeOrderGuard.clear(req);
     return res.status(201).json(result);
   });
 
-  app.get('/api/public/orders/lookup', globalGuard(globalLookupHits, 180), lookupLimiter, async (req, res) => {
-    if (lookupBruteGuard.isBlocked(req)) return lookupBruteGuard.reject(res);
-    const q = String(req.query.q || '').trim().toUpperCase();
-    if (!q) return res.status(400).json({ ok: false, error: 'QUERY_REQUIRED', message: '请输入订单号或 CDK 兑换码' });
-    let order = db.getOrder(q) || db.getOrderByCdkCode(q);
+  app.get('/api/public/orders/recent', requireAdmin, lookupLimiter, (_req, res) => {
+    const orders = db.listOrders({ limit: 20 }).map((order) => (
+      redeemService.publicOrderView(order, { maskEmailField: false })
+    ));
+    return res.json({ ok: true, orders });
+  });
+
+  app.get('/api/public/orders/lookup', requireAdmin, lookupLimiter, async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) return res.status(400).json({ ok: false, error: 'QUERY_REQUIRED', message: '请输入订单号' });
+    let order = db.getOrder(q) || db.getOrder(q.toUpperCase());
     if (!order) {
-      lookupBruteGuard.recordMiss(req);
-      return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的兑换订单' });
+      return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
     }
-    lookupBruteGuard.clear(req);
     if (order.status === 'RUNNING' && order.upstreamOrderId) {
       const synced = await redeemService.syncOrderStatus(order.id, { fromPublicLookup: true }).catch(() => null);
       if (synced?.order) order = synced.order;
     }
-    return res.json({ ok: true, order: redeemService.publicOrderView(order, { maskEmailField: true }) });
+    return res.json({ ok: true, order: redeemService.publicOrderView(order, { maskEmailField: false }) });
   });
 }

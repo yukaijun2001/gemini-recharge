@@ -3,24 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>管理后台 · Gemini CDK 兑换系统</title>
+  <title>管理后台 · 个人订阅开通系统</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
-  <link rel="stylesheet" href="/assets/tokens.css?v=1.3.1">
-  <link rel="stylesheet" href="/assets/admin.css?v=1.3.1">
+  <link rel="stylesheet" href="/assets/tokens.css?v=1.4.0">
+  <link rel="stylesheet" href="/assets/admin.css?v=1.4.0">
 </head>
 <body>
   <!-- 登录 / 2FA 界面 -->
   <div id="auth-screen" class="auth-screen">
     <div class="auth-shell">
       <div class="auth-showcase" aria-hidden="true">
-        <img class="auth-showcase-media" src="/assets/images/auth-vault-visual.jpg" alt="" loading="eager">
-        <div class="auth-showcase-scrim"></div>
         <div class="auth-showcase-body">
           <div class="auth-showcase-brand">
-            <img src="/assets/brand-logo.svg" alt="" width="34" height="34">
+            <img src="/assets/brand-logo.svg" alt="" width="32" height="32">
             <div>
-              <div class="auth-showcase-title">Gemini CDK Console</div>
-              <div class="auth-showcase-sub mono">INSTITUTIONAL OPS SUITE</div>
+              <div class="auth-showcase-title">Google AI Console</div>
+              <div class="auth-showcase-sub mono">PERSONAL DIRECT SUITE</div>
+            </div>
+          </div>
+          <div class="auth-showcase-preview">
+            <div class="auth-showcase-preview-head">
+              <span>个人直用工作台</span>
+              <span class="pill pill-ok">CDK Disabled</span>
+            </div>
+            <div class="auth-showcase-metric">Direct Access</div>
+            <div class="auth-showcase-pills">
+              <span class="pill mono">Google AI</span>
+              <span class="pill mono">ChatGPT</span>
+              <span class="pill mono">TOTP 2FA</span>
             </div>
           </div>
           <div class="auth-showcase-foot">
@@ -44,7 +54,7 @@
         <div class="auth-top">
           <div class="auth-logo">
             <img src="/assets/brand-logo.svg" alt="" width="24" height="24">
-            <span>Gemini CDK Admin</span>
+            <span>个人订阅控制台</span>
           </div>
           <button class="btn btn-ghost btn-xs" id="auth-theme-toggle" type="button" title="切换自动/浅色/深色主题">主题：自动</button>
         </div>
@@ -66,7 +76,7 @@
             <summary>可选：立即预设站点与上游主站环境（可跳过稍后配置）</summary>
             <div class="form-stack setup-optional-body">
               <label>前台站点名称
-                <input id="setup-site-name" class="input" type="text" placeholder="Google AI 订阅开通平台 · CDK 自助兑换中心">
+                <input id="setup-site-name" class="input" type="text" placeholder="Google AI 个人订阅开通台">
               </label>
               <label>公网访问地址
                 <input id="setup-site-url" class="input mono" type="url" placeholder="https://portal.example.com">
@@ -89,7 +99,7 @@
           <label>密码
             <input id="login-pass" class="input" type="password" required autocomplete="current-password">
           </label>
-          <button class="btn btn-primary full" type="submit" id="btn-login">登录后台</button>
+          <button class="btn btn-action full" type="submit" id="btn-login">登录后台</button>
         </form>
 
         <form id="twofa-form" class="form-stack hidden">
@@ -100,85 +110,133 @@
           <button class="btn btn-primary full" type="submit" id="btn-verify-2fa">验证并登录</button>
           <button class="btn btn-ghost full" type="button" id="btn-back-login">返回账号密码</button>
         </form>
-        <div class="auth-foot"><a href="/gemini">← 返回前台兑换页</a></div>
+        <div class="auth-foot muted">个人直用模式：登录后可直接进入开通工作台，无需 CDK</div>
       </div>
     </div>
   </div>
 
   <!-- 主后台布局 -->
   <div id="admin-shell" class="admin-shell hidden">
-    <aside class="sidebar">
-      <div class="side-brand">
-        <img class="side-logo" src="/assets/brand-logo.svg" alt="" width="34" height="34">
-        <div>
-          <div class="side-title">Gemini CDK</div>
-          <div class="side-sub">运营管理后台</div>
-        </div>
+    <!-- Mobile Sticky Header (<1024px, LeiBox Style) -->
+    <header class="lb-mobile-header">
+      <a class="lb-brand" href="/admin">
+        <span class="lb-brand-mark" aria-hidden="true">
+          <img src="/assets/brand-logo.svg" alt="" width="28" height="28">
+        </span>
+        <span class="lb-brand-title">Google AI 控制台</span>
+      </a>
+      <div class="lb-mobile-actions">
+        <a class="lb-pill-btn" href="/gemini">直用台</a>
+        <button class="lb-icon-btn" id="mobile-admin-theme-toggle" data-admin-theme-toggle type="button" title="切换自动/浅色/深色主题" aria-label="切换明暗主题"></button>
+        <button class="lb-icon-btn" data-drawer-toggle type="button" aria-label="打开导航菜单" aria-expanded="false">
+          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="lb-drawer-backdrop" aria-hidden="true"></div>
+
+    <!-- Floating Rounded Glass Sidebar (LeiBox Navigation) -->
+    <aside class="lb-sidebar" aria-label="后台侧边导航">
+      <div class="lb-sidebar-head">
+        <a class="lb-brand" href="/admin">
+          <span class="lb-brand-mark" aria-hidden="true">
+            <img src="/assets/brand-logo.svg" alt="" width="28" height="28">
+          </span>
+          <span class="lb-brand-text">
+            <span class="lb-brand-title">Google AI 开通台</span>
+            <span class="lb-brand-sub">个人直用控制台</span>
+          </span>
+        </a>
       </div>
 
-      <nav class="side-nav" id="side-nav" aria-label="后台导航">
-        <div class="side-group-label">监控总览</div>
-        <button class="side-item active" data-tab="overview" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-          <span>仪表盘总览</span>
-        </button>
-        <button class="side-item" data-tab="orders" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12l3-2 2 2 2-2 2 2 3-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>
-          <span>兑换订单</span>
-        </button>
+      <nav class="lb-sidebar-nav" id="side-nav" aria-label="后台导航">
+        <div class="lb-nav-group">
+          <div class="lb-nav-group-label">工作台入口</div>
+          <a class="lb-nav-item is-accent" href="/gemini">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            <span>直接开通工作台</span>
+          </a>
+        </div>
 
-        <div class="side-group-label">资产与通道</div>
-        <button class="side-item" data-tab="cdks" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4V9z"/><path d="M9 7v10"/></svg>
-          <span>CDK 管理</span>
-        </button>
-        <button class="side-item" data-tab="plans" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12 4 7.5"/><path d="m12 12 8-4.5"/><path d="M12 12v9"/></svg>
-          <span>套餐管理</span>
-        </button>
-        <button class="side-item" data-tab="countries" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
-          <span>国家地区</span>
-        </button>
-        <button class="side-item" data-tab="cards" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
-          <span>卡池管理</span>
-        </button>
+        <div class="lb-nav-group">
+          <div class="lb-nav-group-label">监控总览</div>
+          <button class="lb-nav-item side-item active" data-tab="overview" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>仪表盘总览</span>
+          </button>
+          <button class="lb-nav-item side-item" data-tab="orders" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12l3-2 2 2 2-2 2 2 3-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>
+            <span>开通订单</span>
+          </button>
+        </div>
 
-        <div class="side-group-label">系统治理</div>
-        <button class="side-item" data-tab="telegram" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7z"/><path d="M22 2 11 13"/></svg>
-          <span>TG 通知</span>
-        </button>
-        <button class="side-item" data-tab="settings" type="button">
-          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>环境与 2FA</span>
-        </button>
+        <div class="lb-nav-group">
+          <div class="lb-nav-group-label">资产与通道</div>
+          <button class="lb-nav-item side-item" data-tab="plans" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12 4 7.5"/><path d="m12 12 8-4.5"/><path d="M12 12v9"/></svg>
+            <span>套餐管理</span>
+          </button>
+          <button class="lb-nav-item side-item" data-tab="countries" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+            <span>国家地区</span>
+          </button>
+          <button class="lb-nav-item side-item" data-tab="cards" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
+            <span>卡池管理</span>
+          </button>
+        </div>
+
+        <div class="lb-nav-group">
+          <div class="lb-nav-group-label">系统治理</div>
+          <button class="lb-nav-item side-item" data-tab="telegram" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7z"/><path d="M22 2 11 13"/></svg>
+            <span>TG 通知</span>
+          </button>
+          <button class="lb-nav-item side-item" data-tab="settings" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>环境与 2FA</span>
+          </button>
+        </div>
       </nav>
 
-      <div class="side-foot">
+      <div class="lb-sidebar-foot">
         <div class="admin-pill">
-          <strong id="admin-name">admin</strong>
+          <span class="admin-pill-user">
+            <span class="admin-pill-dot" aria-hidden="true"></span>
+            <strong id="admin-name">admin</strong>
+          </span>
           <span id="admin-2fa-badge" class="pill pill-warn">2FA 未开启</span>
         </div>
         <div class="side-foot-btns">
-          <a class="btn btn-ghost btn-sm" href="/gemini" target="_blank">前台</a>
-          <button class="btn btn-ghost btn-sm" id="admin-theme-toggle" type="button" title="切换自动/浅色/深色主题">自动</button>
-          <button class="btn btn-danger btn-sm" id="btn-logout" type="button">退出</button>
+          <a class="btn btn-secondary btn-sm" href="/gemini">直用台</a>
+          <button class="btn btn-danger btn-sm" id="side-btn-logout" data-admin-logout type="button">退出</button>
         </div>
       </div>
     </aside>
 
-    <main class="content">
+    <!-- Floating Top-Right Utility Capsule (LeiBox Iconic Pill) -->
+    <div class="lb-floating-bar" aria-label="快捷工具栏">
+      <span class="pill pill-muted mono" id="portal-version-pill">v1.2.4</span>
+      <a class="lb-pill-btn" href="/gemini">直接开通工作台</a>
+      <span class="lb-bar-sep" aria-hidden="true"></span>
+      <button class="lb-pill-btn" id="admin-theme-toggle" data-admin-theme-toggle type="button" title="切换自动/浅色/深色主题">自动</button>
+      <button class="lb-icon-btn" id="btn-logout" data-admin-logout type="button" title="退出登录" aria-label="退出登录">
+        <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+
+    <main class="content lb-main">
+      <div class="lb-container admin-container">
       <!-- 1. Overview -->
       <section class="tab-panel" id="tab-overview">
         <div class="page-head">
           <div>
             <h2>仪表盘总览</h2>
-            <p class="muted">实时监控 CDK 库存、卡池余量、订单执行与上游 API 连通状态</p>
+            <p class="muted">个人直用模式（CDK 已禁用）· 实时监控卡池余量、订单执行与上游 API 连通状态</p>
           </div>
           <div class="inline">
-            <span class="pill pill-muted mono" id="portal-version-pill">v1.2.4</span>
+            <a class="btn btn-action" href="/gemini">进入直接开通工作台 →</a>
             <button class="btn btn-ghost" id="btn-check-update" type="button">检测更新</button>
             <button class="btn btn-ghost" id="btn-test-upstream-quick" type="button">测试上游 API</button>
             <button class="btn btn-primary" id="btn-refresh-overview" type="button">刷新数据</button>
@@ -190,48 +248,13 @@
         <div class="card upstream-result-card" id="upstream-quick-result" style="display:none;"></div>
         <div class="card">
           <div class="card-head">
-            <h3>最近兑换订单</h3>
+            <h3>最近开通订单</h3>
             <button class="btn btn-ghost btn-sm" data-goto="orders" type="button">查看全部 →</button>
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>订单号</th><th>CDK</th><th>套餐</th><th>账号邮箱</th><th>地区</th><th>使用卡</th><th>状态</th><th>时间</th></tr></thead>
+              <thead><tr><th>订单号</th><th>套餐</th><th>账号邮箱</th><th>地区</th><th>使用卡</th><th>状态</th><th>时间</th></tr></thead>
               <tbody id="overview-orders-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- 2. CDKs -->
-      <section class="tab-panel hidden" id="tab-cdks">
-        <div class="page-head">
-          <div>
-            <h2>CDK 管理</h2>
-            <p class="muted">批量生成绑定套餐与地区的兑换码，支持导出、禁用与失败释放</p>
-          </div>
-          <button class="btn btn-primary" id="btn-open-cdk-gen" type="button">+ 批量生成 CDK</button>
-        </div>
-
-        <div class="card">
-          <div class="toolbar">
-            <select id="cdk-filter-status" class="input input-sm">
-              <option value="">全部状态</option>
-              <option value="unused">未使用</option>
-              <option value="locked">兑换中</option>
-              <option value="used">已使用</option>
-              <option value="disabled">已禁用</option>
-              <option value="expired">已过期</option>
-            </select>
-            <select id="cdk-filter-plan" class="input input-sm"><option value="">全部套餐</option></select>
-            <input id="cdk-filter-q" class="input input-sm" placeholder="搜索 CDK / 备注 / 邮箱">
-            <button class="btn btn-ghost btn-sm" id="btn-load-cdks" type="button">筛选</button>
-            <button class="btn btn-ghost btn-sm" id="btn-export-cdks" type="button">导出未使用 TXT</button>
-            <button class="btn btn-danger btn-sm" id="btn-batch-del-cdks" type="button">删除已选</button>
-          </div>
-          <div class="table-wrap">
-            <table class="table">
-              <thead><tr><th><input type="checkbox" id="cdk-check-all"></th><th>兑换码</th><th>绑定套餐</th><th>指定地区</th><th>状态</th><th>使用账号</th><th>批次备注</th><th>过期时间</th><th>操作</th></tr></thead>
-              <tbody id="cdks-body"></tbody>
             </table>
           </div>
         </div>
@@ -252,7 +275,7 @@
         <div class="card">
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>排序</th><th>套餐名称</th><th>上游 Plan ID</th><th>容量 / 标价</th><th>默认地区 / 自选</th><th>卡池分组</th><th>可用 CDK</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>排序</th><th>套餐名称</th><th>上游 Plan ID</th><th>容量 / 标价</th><th>默认地区 / 自选</th><th>卡池分组</th><th>状态</th><th>操作</th></tr></thead>
               <tbody id="plans-body"></tbody>
             </table>
           </div>
@@ -263,8 +286,8 @@
       <section class="tab-panel hidden" id="tab-orders">
         <div class="page-head">
           <div>
-            <h2>兑换订单管理</h2>
-            <p class="muted">查看每一笔 CDK 兑换的执行阶段、所用卡池与地区参数，支持手动同步/取消/退回 CDK</p>
+            <h2>开通订单管理</h2>
+            <p class="muted">查看每一笔个人订阅开通的执行阶段、所用卡池与地区参数，支持手动同步、锁区审批、人工 3DS 验证与取消</p>
           </div>
           <button class="btn btn-ghost" id="btn-load-orders" type="button">刷新列表</button>
         </div>
@@ -278,12 +301,12 @@
               <option value="CANCELLED">已取消</option>
             </select>
             <input id="ord-filter-country" class="input input-sm" style="max-width:110px;" placeholder="国家如 JP">
-            <input id="ord-filter-q" class="input input-sm" placeholder="搜索订单号 / CDK / 邮箱 / 尾号">
+            <input id="ord-filter-q" class="input input-sm" placeholder="搜索订单号 / 邮箱 / 套餐 / 尾号">
             <button class="btn btn-ghost btn-sm" id="btn-filter-orders" type="button">筛选</button>
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>订单号</th><th>CDK</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th></tr></thead>
+              <thead><tr><th>订单号</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th></tr></thead>
               <tbody id="orders-body"></tbody>
             </table>
           </div>
@@ -350,7 +373,7 @@
         <div class="page-head">
           <div>
             <h2>Telegram 通知管理</h2>
-            <p class="muted">配置 Telegram 机器人推送订单动态、失败告警、卡池/CDK 低库存提醒与后台登录安全告警</p>
+            <p class="muted">配置 Telegram 机器人推送订单动态、失败告警、卡池低余量提醒与后台登录安全告警</p>
           </div>
           <button class="btn btn-secondary" id="btn-test-tg" type="button">发送测试消息</button>
         </div>
@@ -376,13 +399,12 @@
             <div class="span-2">
               <div class="sub-label">通知事件开关</div>
               <div class="checks-wrap">
-                <label class="check-line"><input type="checkbox" id="tg-ev-created"> 新兑换提交</label>
+                <label class="check-line"><input type="checkbox" id="tg-ev-created"> 新订单提交</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-success"> 开通成功</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-failed"> 开通失败 / 拒付</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-3ds"> 触发 3DS 需人工验证</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-region-lock"> 遇到支付锁区卡单通知审批</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-lowcard"> 卡池低余量告警</label>
-                <label class="check-line"><input type="checkbox" id="tg-ev-lowcdk"> CDK 低库存告警</label>
                 <label class="check-line"><input type="checkbox" id="tg-ev-login"> 管理员登录提醒</label>
               </div>
             </div>
@@ -471,17 +493,8 @@
             <label>卡池低余量告警阈值（剩余次数 ≤）
               <input id="set-low-card" class="input mono" type="number" min="0">
             </label>
-            <label>CDK 低库存告警阈值（未使用 ≤）
-              <input id="set-low-cdk" class="input mono" type="number" min="0">
-            </label>
             <label>同邮箱最大失败熔断次数（2–100）
               <input id="set-max-email-failures" class="input mono" type="number" min="2" max="100">
-            </label>
-            <label>单 CDK 最大自动退回次数（1–50）
-              <input id="set-max-cdk-refunds" class="input mono" type="number" min="1" max="50">
-            </label>
-            <label>CDK 失败重试冷却时间（秒，0–600）
-              <input id="set-cdk-cooldown-sec" class="input mono" type="number" min="0" max="600">
             </label>
             <label>管理员登录会话有效期（小时，1–168）
               <input id="set-session-ttl-hours" class="input mono" type="number" min="1" max="168">
@@ -490,7 +503,6 @@
               <label class="check-line"><input type="checkbox" id="set-extension-only-auth"> 仅允许浏览器插件一键授权（关闭前台手动粘贴 Cookie 入口）</label>
               <label class="check-line"><input type="checkbox" id="set-cloud-login-enabled"> 开启前台「云端免插件直登」通道（需上游主站已开通按月云端免插件套餐且有在线协议节点）</label>
               <label class="check-line"><input type="checkbox" id="set-pause-region-lock"> 遇到账号支付锁区时先卡单并通知后台管理员确认后再继续付款</label>
-              <label class="check-line"><input type="checkbox" id="set-auto-refund"> 订单失败自动释放 CDK（允许重试）</label>
               <label class="check-line"><input type="checkbox" id="set-auto-decline"> 上游反馈拒付/余额不足时自动停用对应卡</label>
             </div>
 
@@ -622,6 +634,7 @@
           </div>
         </div>
       </section>
+      </div>
     </main>
   </div>
 
@@ -639,6 +652,7 @@
   </div>
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <script src="/assets/admin.js?v=1.3.1"></script>
+  <script src="/assets/leibox-ui.js?v=1.4.0"></script>
+  <script src="/assets/admin.js?v=1.4.0"></script>
 </body>
 </html>

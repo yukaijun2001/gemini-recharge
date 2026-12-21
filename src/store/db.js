@@ -355,10 +355,10 @@ function defaultState() {
     adminSessions: [],
     pending2fa: [],
     settings: {
-      siteName: String(packaged.siteName || 'Gemini AI 自助兑换中心').trim(),
-      siteSubtitle: 'Google AI Pro / Ultra 专属 CDK 一键自动开通',
+      siteName: String(packaged.siteName || 'Google AI 个人订阅开通台').trim(),
+      siteSubtitle: '个人专属 Google AI / ChatGPT 一键自动开通工作台',
       siteUrl: String(packaged.siteUrl || '').trim(),
-      announcement: '支持插件一键授权或粘贴 Cookie 自动开通，全程一单一会话，安全无密。',
+      announcement: '个人直用模式已启用：登录后直接选择套餐与地区即可自动开通，全程一单一会话。',
       supportContact: String(packaged.supportContact || '').trim(),
       extensionDownloadUrl: defaultExtDownload,
       maintenanceMode: false,
@@ -669,9 +669,10 @@ export class PortalDb {
       maintenanceMode: Boolean(s.maintenanceMode),
       maintenanceMessage: s.maintenanceMessage,
       upstreamMode: s.upstreamMode,
-      autoRefundCdkOnFail: Boolean(s.autoRefundCdkOnFail),
       extensionOnlyAuth: s.extensionOnlyAuth !== false,
-      cloudLoginEnabled: Boolean(s.cloudLoginEnabled)
+      cloudLoginEnabled: Boolean(s.cloudLoginEnabled),
+      cdkDisabled: true,
+      personalMode: true
     };
   }
 
@@ -1200,8 +1201,6 @@ export class PortalDb {
   deletePlan(id) {
     const idx = this.state.plans.findIndex((p) => p.id === id);
     if (idx < 0) return { error: 'PLAN_NOT_FOUND' };
-    const hasUnusedCdk = this.state.cdks.some((c) => c.planId === id && c.status === 'unused');
-    if (hasUnusedCdk) return { error: 'PLAN_HAS_UNUSED_CDKS' };
     this.state.plans.splice(idx, 1);
     this.save();
     return { ok: true };

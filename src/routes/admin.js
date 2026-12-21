@@ -6,6 +6,11 @@ import { parseBatchCards } from '../utils/card.js';
 import { toPublicUpstreamTestResult } from '../services/upstream.js';
 import { applyUpdateBundle } from '../services/updater.js';
 import { allowedUpstreamOrigins, safeUpstreamRequest } from '../utils/safe-url.js';
+import {
+  setAdminCookie,
+  clearAdminCookie,
+  createRequireAdmin
+} from '../utils/admin-auth.js';
 
 const DEFAULT_APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -24,38 +29,6 @@ function compareSemver(a, b) {
     if (diff !== 0) return diff;
   }
   return 0;
-}
-
-const COOKIE_NAME = 'cdk_admin_sid';
-
-function parseCookies(header) {
-  const out = {};
-  for (const part of String(header || '').split(';')) {
-    const idx = part.indexOf('=');
-    if (idx < 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (!k) continue;
-    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
-  }
-  return out;
-}
-
-function setAdminCookie(res, token, req, maxAgeSec = 12 * 60 * 60) {
-  const isHttps = String(req.get('x-forwarded-proto') || req.protocol || '') === 'https';
-  const parts = [
-    `${COOKIE_NAME}=${encodeURIComponent(token)}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    `Max-Age=${Math.max(3600, Number(maxAgeSec) || 12 * 60 * 60)}`
-  ];
-  if (isHttps) parts.push('Secure');
-  res.setHeader('Set-Cookie', parts.join('; '));
-}
-
-function clearAdminCookie(res) {
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 export function mountAdminRoutes({
@@ -89,15 +62,12 @@ export function mountAdminRoutes({
     return next();
   }
 
-  function requireAdmin(req, res, next) {
-    const cookies = parseCookies(req.get('cookie'));
-    const token = cookies[COOKIE_NAME];
-    const admin = db.verifyAdminSession(token);
-    if (!admin) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
-    req.admin = admin;
-    req.adminToken = token;
-    return next();
-  }
+  const requireAdmin = createRequireAdmin(db);
+  const cdkDisabledHandler = (_req, res) => res.status(410).json({
+    ok: false,
+    error: 'CDK_DISABLED',
+    message: 'CDK 功能已禁用（当前为个人直用模式）'
+  });
 
   // ---------- First-Time Frontend Setup ----------
   app.get('/api/admin/setup/status', (_req, res) => {
@@ -298,7 +268,7 @@ export function mountAdminRoutes({
     if (r.error) {
       return res.status(r.error === 'PLAN_NOT_FOUND' ? 404 : 409).json({
         error: r.error,
-        message: r.error === 'PLAN_HAS_UNUSED_CDKS' ? '该套餐下还有未使用的 CDK，请先禁用或清理后再删除' : '套餐不存在'
+        message: '套餐不存在'
       });
     }
     return res.json(r);
@@ -406,58 +376,12 @@ export function mountAdminRoutes({
     return res.json({ ok: true, stats: db.getCardStats() });
   });
 
-  // ---------- CDKs ----------
-  app.get('/api/admin/cdks', requireAdmin, (req, res) => {
-    const cdks = db.listCdks({
-      status: String(req.query.status || ''),
-      planId: String(req.query.planId || ''),
-      q: String(req.query.q || ''),
-      limit: Number(req.query.limit || 300)
-    });
-    return res.json({ cdks });
-  });
-
-  app.post('/api/admin/cdks/generate', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
-    const r = db.generateCdks({
-      count: req.body?.count,
-      planId: req.body?.planId,
-      prefix: req.body?.prefix,
-      countryOverride: req.body?.countryOverride,
-      batchNote: req.body?.batchNote,
-      expiresAt: req.body?.expiresAt || null,
-      createdBy: req.admin.username
-    });
-    if (r.error) return res.status(400).json({ error: r.error, message: '请选择有效的订阅套餐' });
-    return res.status(201).json(r);
-  });
-
-  app.patch('/api/admin/cdks/:id', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
-    const r = db.updateCdk(req.params.id, req.body ?? {});
-    if (r.error) return res.status(404).json({ error: r.error });
-    return res.json(r);
-  });
-
-  app.delete('/api/admin/cdks/:id', requireAdmin, (req, res) => {
-    const r = db.deleteCdk(req.params.id);
-    if (r.error) return res.status(404).json({ error: r.error });
-    return res.json(r);
-  });
-
-  app.post('/api/admin/cdks/batch-action', requireAdmin, express.json({ limit: '64kb' }), (req, res) => {
-    const { action, ids } = req.body ?? {};
-    const list = Array.isArray(ids) ? ids : [];
-    let affected = 0;
-    for (const id of list) {
-      if (action === 'delete') {
-        if (db.deleteCdk(id).ok) affected += 1;
-      } else if (action === 'disable') {
-        if (!db.updateCdk(id, { status: 'disabled' }).error) affected += 1;
-      } else if (action === 'release') {
-        if (!db.updateCdk(id, { status: 'unused' }).error) affected += 1;
-      }
-    }
-    return res.json({ ok: true, affected });
-  });
+  // ---------- CDKs (Disabled in personal direct-use mode) ----------
+  app.get('/api/admin/cdks', requireAdmin, cdkDisabledHandler);
+  app.post('/api/admin/cdks/generate', requireAdmin, cdkDisabledHandler);
+  app.patch('/api/admin/cdks/:id', requireAdmin, cdkDisabledHandler);
+  app.delete('/api/admin/cdks/:id', requireAdmin, cdkDisabledHandler);
+  app.post('/api/admin/cdks/batch-action', requireAdmin, cdkDisabledHandler);
 
   // ---------- Orders ----------
   function sanitizeAdminOrder(order) {
@@ -565,16 +489,7 @@ export function mountAdminRoutes({
     return res.json({ ok: true, order: sanitizeAdminOrder(r.order) });
   });
 
-  app.post('/api/admin/orders/:id/refund-cdk', requireAdmin, (req, res) => {
-    const order = db.getOrder(req.params.id);
-    if (!order) return res.status(404).json({ error: 'ORDER_NOT_FOUND' });
-    const released = db.releaseCdk(order.cdkId);
-    const updated = db.updateOrder(order.id, (o) => {
-      o.cdkRefunded = released;
-      o.events.push({ at: new Date().toISOString(), stage: 'ADMIN', detail: `管理员 ${req.admin.username} 手动释放 CDK` });
-    });
-    return res.json({ ok: true, released, order: sanitizeAdminOrder(updated) });
-  });
+  app.post('/api/admin/orders/:id/refund-cdk', requireAdmin, cdkDisabledHandler);
 
   app.patch('/api/admin/orders/:id/bound-card', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
     const order = db.getOrder(req.params.id);

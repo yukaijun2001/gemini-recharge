@@ -1,67 +1,15 @@
 /* ==========================================================================
-   Gemini CDK Portal — Enterprise Design Token Architecture (v2.0)
-   Style: Minimalist Institutional Fintech
-   Tiers: 1. Primitives  ->  2. Semantic (Light / Dark)  ->  3. Component
+   LeiBox-Inspired Design System & Liquid Glass UI Kit (v3.0)
+   Reference: https://leibox.pantoria.cn/components
+   Architecture: Primitives -> Semantic Tokens (Light/Dark) -> Shell -> Glass Components
    ========================================================================== */
 
 :root {
-  /* ---------------- Tier 1: Primitive Color Scales ---------------- */
-  --p-white: #ffffff;
-  --p-black: #05070a;
-
-  --p-slate-25: #fafbfd;
-  --p-slate-50: #f6f7f9;
-  --p-slate-100: #eef1f5;
-  --p-slate-150: #e4e8ef;
-  --p-slate-200: #d5dce6;
-  --p-slate-300: #b8c2d1;
-  --p-slate-400: #8795a8;
-  --p-slate-500: #637083;
-  --p-slate-600: #475467;
-  --p-slate-700: #344054;
-  --p-slate-800: #1d2635;
-  --p-slate-850: #141b26;
-  --p-slate-900: #0e141e;
-  --p-slate-950: #090c10;
-
-  /* Institutional Fintech Cobalt */
-  --p-cobalt-50: #eff5ff;
-  --p-cobalt-100: #dbe8ff;
-  --p-cobalt-200: #bfd6ff;
-  --p-cobalt-400: #3b82f6;
-  --p-cobalt-500: #1a66ff;
-  --p-cobalt-600: #0052ff;
-  --p-cobalt-700: #0041cc;
-  --p-cobalt-900: #0b245c;
-
-  /* Settlement Emerald */
-  --p-emerald-50: #ecfdf5;
-  --p-emerald-100: #d1fae5;
-  --p-emerald-400: #34d399;
-  --p-emerald-500: #10b981;
-  --p-emerald-600: #059669;
-  --p-emerald-700: #047857;
-
-  /* Caution Amber */
-  --p-amber-50: #fffbeb;
-  --p-amber-100: #fef3c7;
-  --p-amber-400: #fbbf24;
-  --p-amber-500: #f59e0b;
-  --p-amber-600: #d97706;
-  --p-amber-700: #b45309;
-
-  /* Critical Rose */
-  --p-rose-50: #fef2f2;
-  --p-rose-100: #fee2e2;
-  --p-rose-400: #f87171;
-  --p-rose-500: #ef4444;
-  --p-rose-600: #dc2626;
-  --p-rose-700: #b91c1c;
-
-  /* ---------------- Tier 1: Typography ---------------- */
-  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --font-display: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* ---------------- Typography (LeiBox Geist + MiSans stack) ---------------- */
+  --font-chinese: "MiSans VF", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui;
+  --font-sans: "Geist", "GeistSans", var(--font-chinese), -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: "Geist Mono", "GeistMono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --text-xs: 0.75rem;      /* 12px */
   --text-sm: 0.8125rem;    /* 13px */
@@ -70,152 +18,230 @@
   --text-lg: 1.0625rem;    /* 17px */
   --text-xl: 1.25rem;      /* 20px */
   --text-2xl: 1.5rem;      /* 24px */
-  --text-3xl: 2.125rem;    /* 34px */
+  --text-3xl: 1.875rem;    /* 30px — LeiBox h1 */
 
-  /* ---------------- Tier 1: Spacing Scale (4px base) ---------------- */
+  /* ---------------- Spacing & Radii ---------------- */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --space-7: 28px;
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
 
-  /* ---------------- Tier 1: Radii & Motion ---------------- */
+  --radius: 10px;
   --radius-xs: 6px;
   --radius-sm: 8px;
   --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
   --radius-full: 9999px;
 
-  --duration-fast: 120ms;
-  --duration-base: 180ms;
-  --duration-slow: 280ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --lb-sidebar-w: 240px;
+  --lb-sidebar-inset: 16px;
+  --lb-main-pl: 288px;
+  --lb-max-w: 1024px;
 
-  /* ---------------- Tier 1: Z-Index Layers ---------------- */
+  /* ---------------- Motion Curves ---------------- */
+  --duration-fast: 140ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);
+
   --z-base: 1;
-  --z-sticky: 20;
-  --z-sidebar: 30;
-  --z-modal: 60;
+  --z-sticky: 30;
+  --z-sidebar: 40;
+  --z-drawer: 55;
+  --z-modal: 70;
   --z-toast: 100;
 
-  /* ---------------- Tier 2: Semantic Tokens (Light — Default) ---------------- */
+  /* ---------------- Light Theme Tokens (LeiBox exact values) ---------------- */
   color-scheme: light;
 
-  --surface-canvas: var(--p-slate-50);
-  --surface-primary: var(--p-white);
-  --surface-secondary: var(--p-slate-25);
-  --surface-subtle: var(--p-slate-100);
-  --surface-hover: #f1f4f9;
-  --surface-topbar: rgba(255, 255, 255, 0.88);
-  --surface-backdrop: rgba(9, 12, 16, 0.56);
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
+  --destructive: #e40014;
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #a1a1a1;
 
-  --ink-primary: var(--p-slate-900);
-  --ink-secondary: var(--p-slate-600);
-  --ink-tertiary: var(--p-slate-500);
-  --ink-inverse: var(--p-white);
+  /* Floating glass chrome (LeiBox bg-background/70 border-border/60) */
+  --sidebar-bg: rgba(255, 255, 255, 0.72);
+  --sidebar-border: rgba(229, 229, 229, 0.72);
+  --preview-stage: #f5f5f5;
+  --preview-grid: rgba(10, 10, 10, 0.045);
 
-  --border-subtle: rgba(14, 20, 30, 0.07);
-  --border-default: rgba(14, 20, 30, 0.11);
-  --border-strong: rgba(14, 20, 30, 0.18);
+  /* Liquid Glass surfaces */
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-bg-muted: rgba(245, 245, 245, 0.76);
+  --glass-border: rgba(10, 10, 10, 0.085);
+  --glass-border-strong: rgba(10, 10, 10, 0.16);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(10, 10, 10, 0.04);
+  --glass-shadow: 0 8px 24px -10px rgba(10, 10, 10, 0.08), 0 1px 2px rgba(10, 10, 10, 0.04);
+  --glass-thumb-bg: rgba(255, 255, 255, 0.96);
+  --glass-thumb-shadow: 0 2px 8px rgba(10, 10, 10, 0.08), 0 1px 2px rgba(10, 10, 10, 0.05), inset 0 1px 0 rgba(255, 255, 255, 1);
 
-  --brand-primary: var(--p-cobalt-600);
-  --brand-primary-hover: var(--p-cobalt-700);
-  --brand-primary-soft: rgba(0, 82, 255, 0.08);
-  --brand-primary-border: rgba(0, 82, 255, 0.24);
-  --brand-ink: var(--p-cobalt-600);
+  /* Action Blue (LeiBox Glass Action Button) & Functional Status */
+  --action-blue: #155dfc;
+  --action-blue-hover: #0f4cd6;
+  --action-blue-glow: 0 8px 22px -6px rgba(21, 93, 252, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.34);
 
-  --cta-solid-bg: var(--p-slate-900);
-  --cta-solid-hover: var(--p-slate-800);
-  --cta-solid-ink: var(--p-white);
+  --status-ok: #009767;
+  --status-ok-bg: rgba(0, 151, 103, 0.09);
+  --status-ok-border: rgba(0, 151, 103, 0.24);
 
-  --status-ok: var(--p-emerald-600);
-  --status-ok-bg: var(--p-emerald-50);
-  --status-ok-border: rgba(5, 150, 105, 0.26);
+  --status-warn: #b75000;
+  --status-warn-bg: rgba(249, 156, 0, 0.11);
+  --status-warn-border: rgba(221, 116, 0, 0.26);
 
-  --status-warn: var(--p-amber-700);
-  --status-warn-bg: var(--p-amber-50);
-  --status-warn-border: rgba(217, 119, 6, 0.28);
+  --status-bad: #e40014;
+  --status-bad-bg: rgba(228, 0, 20, 0.08);
+  --status-bad-border: rgba(228, 0, 20, 0.22);
 
-  --status-bad: var(--p-rose-600);
-  --status-bad-bg: var(--p-rose-50);
-  --status-bad-border: rgba(220, 38, 38, 0.26);
+  --status-info: #155dfc;
+  --status-info-bg: rgba(21, 93, 252, 0.08);
+  --status-info-border: rgba(21, 93, 252, 0.22);
 
-  --status-info: var(--p-cobalt-600);
-  --status-info-bg: var(--p-cobalt-50);
-  --status-info-border: rgba(0, 82, 255, 0.22);
+  /* Semantic Aliases for Back-Compat */
+  --surface-canvas: var(--background);
+  --surface-primary: var(--card);
+  --surface-secondary: #fafafa;
+  --surface-subtle: var(--muted);
+  --surface-hover: rgba(245, 245, 245, 0.72);
+  --surface-topbar: var(--sidebar-bg);
+  --surface-backdrop: rgba(10, 10, 10, 0.42);
 
-  --shadow-xs: 0 1px 2px rgba(14, 20, 30, 0.04);
-  --shadow-sm: 0 1px 3px rgba(14, 20, 30, 0.05), 0 1px 2px rgba(14, 20, 30, 0.03);
-  --shadow-card: 0 1px 2px rgba(14, 20, 30, 0.04), 0 8px 24px -12px rgba(14, 20, 30, 0.08);
-  --shadow-elevated: 0 16px 40px -12px rgba(14, 20, 30, 0.16), 0 2px 6px rgba(14, 20, 30, 0.06);
-  --focus-ring: 0 0 0 3px rgba(0, 82, 255, 0.16);
+  --ink-primary: var(--foreground);
+  --ink-secondary: #525252;
+  --ink-tertiary: var(--muted-foreground);
+  --ink-inverse: var(--primary-foreground);
 
-  --grid-line: rgba(14, 20, 30, 0.035);
+  --border-subtle: rgba(10, 10, 10, 0.06);
+  --border-default: var(--border);
+  --border-strong: #d4d4d4;
+
+  --brand-primary: var(--primary);
+  --brand-primary-hover: #262626;
+  --brand-primary-soft: rgba(23, 23, 23, 0.06);
+  --brand-primary-border: rgba(23, 23, 23, 0.18);
+  --brand-ink: var(--foreground);
+
+  --shadow-xs: 0 1px 2px rgba(10, 10, 10, 0.04);
+  --shadow-sm: 0 1px 3px rgba(10, 10, 10, 0.05), 0 1px 2px rgba(10, 10, 10, 0.03);
+  --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.03);
+  --shadow-elevated: 0 20px 48px -16px rgba(10, 10, 10, 0.18), 0 2px 8px rgba(10, 10, 10, 0.06);
+  --focus-ring: 0 0 0 3px rgba(161, 161, 161, 0.35);
 }
 
-/* ---------------- Tier 2: Semantic Tokens (Dark) ---------------- */
-:root[data-theme="dark"] {
+/* ---------------- Dark Theme Tokens (LeiBox exact .dark values) ---------------- */
+:root[data-theme="dark"],
+:root.dark {
   color-scheme: dark;
 
-  --surface-canvas: var(--p-slate-950);
-  --surface-primary: var(--p-slate-900);
-  --surface-secondary: var(--p-slate-850);
-  --surface-subtle: #18202c;
-  --surface-hover: #1c2534;
-  --surface-topbar: rgba(9, 12, 16, 0.84);
-  --surface-backdrop: rgba(2, 4, 8, 0.76);
+  --background: #0a0a0a;
+  --foreground: #fafafa;
+  --card: #141414;
+  --card-foreground: #fafafa;
+  --popover: #171717;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #fafafa;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #262626;
+  --accent-foreground: #fafafa;
+  --destructive: #ff6568;
+  --border: rgba(255, 255, 255, 0.10);
+  --input: rgba(255, 255, 255, 0.14);
+  --ring: #737373;
 
-  --ink-primary: #f3f6fa;
-  --ink-secondary: #9aa6b8;
-  --ink-tertiary: #6e7b8e;
-  --ink-inverse: var(--p-slate-950);
+  --sidebar-bg: rgba(14, 14, 14, 0.72);
+  --sidebar-border: rgba(255, 255, 255, 0.10);
+  --preview-stage: #151515;
+  --preview-grid: rgba(255, 255, 255, 0.045);
 
-  --border-subtle: rgba(255, 255, 255, 0.065);
-  --border-default: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.19);
+  --glass-bg: rgba(26, 26, 26, 0.68);
+  --glass-bg-strong: rgba(34, 34, 34, 0.86);
+  --glass-bg-muted: rgba(38, 38, 38, 0.62);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-border-strong: rgba(255, 255, 255, 0.20);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(0, 0, 0, 0.4);
+  --glass-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.65), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --glass-thumb-bg: rgba(255, 255, 255, 0.14);
+  --glass-thumb-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 
-  --brand-primary: var(--p-cobalt-500);
-  --brand-primary-hover: var(--p-cobalt-400);
-  --brand-primary-soft: rgba(59, 130, 246, 0.14);
-  --brand-primary-border: rgba(59, 130, 246, 0.34);
-  --brand-ink: #60a5fa;
+  --action-blue: #3080ff;
+  --action-blue-hover: #478fff;
+  --action-blue-glow: 0 10px 26px -6px rgba(48, 128, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 
-  --cta-solid-bg: #f3f6fa;
-  --cta-solid-hover: #ffffff;
-  --cta-solid-ink: var(--p-slate-950);
+  --status-ok: #00d294;
+  --status-ok-bg: rgba(0, 210, 148, 0.12);
+  --status-ok-border: rgba(0, 210, 148, 0.28);
 
-  --status-ok: var(--p-emerald-400);
-  --status-ok-bg: rgba(16, 185, 129, 0.12);
-  --status-ok-border: rgba(52, 211, 153, 0.28);
+  --status-warn: #fcbb00;
+  --status-warn-bg: rgba(252, 187, 0, 0.12);
+  --status-warn-border: rgba(252, 187, 0, 0.28);
 
-  --status-warn: var(--p-amber-400);
-  --status-warn-bg: rgba(245, 158, 11, 0.12);
-  --status-warn-border: rgba(251, 191, 36, 0.28);
-
-  --status-bad: var(--p-rose-400);
-  --status-bad-bg: rgba(239, 68, 68, 0.12);
-  --status-bad-border: rgba(248, 113, 113, 0.28);
+  --status-bad: #ff6568;
+  --status-bad-bg: rgba(255, 101, 104, 0.13);
+  --status-bad-border: rgba(255, 101, 104, 0.28);
 
   --status-info: #60a5fa;
-  --status-info-bg: rgba(59, 130, 246, 0.13);
-  --status-info-border: rgba(96, 165, 250, 0.3);
+  --status-info-bg: rgba(48, 128, 255, 0.14);
+  --status-info-border: rgba(96, 165, 250, 0.30);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
-  --shadow-elevated: 0 24px 56px -12px rgba(0, 0, 0, 0.72);
-  --focus-ring: 0 0 0 3px rgba(59, 130, 246, 0.28);
+  --surface-canvas: var(--background);
+  --surface-primary: var(--card);
+  --surface-secondary: #1b1b1b;
+  --surface-subtle: #1f1f1f;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-topbar: var(--sidebar-bg);
+  --surface-backdrop: rgba(0, 0, 0, 0.68);
 
-  --grid-line: rgba(255, 255, 255, 0.03);
+  --ink-primary: var(--foreground);
+  --ink-secondary: var(--muted-foreground);
+  --ink-tertiary: #737373;
+  --ink-inverse: var(--primary-foreground);
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: var(--border);
+  --border-strong: rgba(255, 255, 255, 0.20);
+
+  --brand-primary: var(--primary);
+  --brand-primary-hover: #e5e5e5;
+  --brand-primary-soft: rgba(255, 255, 255, 0.08);
+  --brand-primary-border: rgba(255, 255, 255, 0.22);
+  --brand-ink: var(--foreground);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated: 0 24px 60px -16px rgba(0, 0, 0, 0.78);
+  --focus-ring: 0 0 0 3px rgba(115, 115, 115, 0.42);
 }
 
-/* ---------------- Base Reset & Shared Utilities ---------------- */
+/* ==========================================================================
+   Base Reset & Utilities
+   ========================================================================== */
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -231,40 +257,24 @@ html, body {
   padding: 0;
   font-family: var(--font-sans);
   font-size: var(--text-base);
-  line-height: 1.5;
-  background-color: var(--surface-canvas);
-  color: var(--ink-primary);
+  line-height: 1.55;
+  background-color: var(--background);
+  color: var(--foreground);
   min-height: 100vh;
 }
 
-.hidden {
-  display: none !important;
+a {
+  color: inherit;
 }
 
-.mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-.muted {
-  color: var(--ink-secondary);
-}
-
-.text-ok {
-  color: var(--status-ok) !important;
-}
-
-.text-warn {
-  color: var(--status-warn) !important;
-}
-
-.text-bad {
-  color: var(--status-bad) !important;
-}
+.hidden { display: none !important; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.tabular-nums { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+.text-ok { color: var(--status-ok) !important; }
+.text-warn { color: var(--status-warn) !important; }
+.text-bad { color: var(--status-bad) !important; }
+.full, .full-btn { width: 100%; }
 
 .icon-svg {
   width: 16px;
@@ -276,15 +286,847 @@ html, body {
   stroke-linejoin: round;
   fill: none;
 }
+.icon-svg-sm { width: 14px; height: 14px; }
+.icon-svg-lg { width: 20px; height: 20px; }
 
-.icon-svg-sm {
-  width: 14px;
-  height: 14px;
+/* ==========================================================================
+   LeiBox App Shell: Floating Rounded Glass Sidebar + Top-Right Pill + Mobile Header
+   ========================================================================== */
+.lb-sidebar {
+  position: fixed;
+  top: var(--lb-sidebar-inset);
+  bottom: var(--lb-sidebar-inset);
+  left: var(--lb-sidebar-inset);
+  width: var(--lb-sidebar-w);
+  z-index: var(--z-sidebar);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--sidebar-border);
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  box-shadow: var(--glass-shadow);
+  overflow: hidden;
 }
 
-.icon-svg-lg {
+.lb-sidebar-head {
+  padding: 18px 18px 14px;
+  flex-shrink: 0;
+}
+
+.lb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--foreground);
+  transition: opacity var(--duration-fast) ease;
+  max-width: 100%;
+}
+.lb-brand:hover { opacity: 0.78; }
+
+.lb-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.lb-brand-mark img {
+  width: 28px;
+  height: 28px;
+  display: block;
+}
+
+.lb-brand-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lb-brand-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-brand-sub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-sidebar-nav {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lb-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lb-nav-group-label {
+  padding: 0 8px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--muted-foreground) 76%, transparent);
+  letter-spacing: 0.01em;
+}
+
+.lb-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  min-height: 34px;
+  border-radius: var(--radius-md);
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 400;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, transform var(--duration-fast) ease;
+}
+
+.lb-nav-item:hover {
+  background: color-mix(in srgb, var(--muted) 68%, transparent);
+  color: var(--foreground);
+}
+
+.lb-nav-item:active {
+  transform: scale(0.985);
+}
+
+.lb-nav-item.active,
+.lb-nav-item[aria-current="page"] {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.lb-nav-item.is-accent {
+  color: var(--foreground);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  border: 1px solid var(--border);
+}
+.lb-nav-item.is-accent:hover {
+  background: var(--muted);
+  border-color: var(--border-strong);
+}
+
+.lb-nav-item-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted-foreground);
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--background) 70%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Collapsible nested sidebar list (LeiBox category style) */
+.lb-nav-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 12px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  margin-top: 2px;
+}
+
+.lb-sidebar-foot {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+}
+
+/* Floating Top-Right Utility Capsule (LeiBox iconic pill) */
+.lb-floating-bar {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: var(--z-sidebar);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--sidebar-border);
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  box-shadow: var(--glass-shadow);
+  transition: box-shadow var(--duration-base) ease, border-color var(--duration-base) ease;
+}
+
+.lb-floating-bar.is-scrolled {
+  border-color: var(--glass-border-strong);
+}
+
+.lb-bar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.lb-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  text-decoration: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, transform var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+.lb-icon-btn:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.lb-icon-btn:active { transform: scale(0.94); }
+.lb-icon-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.lb-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 65%, transparent);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease, transform var(--duration-fast) ease;
+}
+.lb-pill-btn:hover {
+  background: var(--muted);
+  border-color: var(--border-strong);
+}
+.lb-pill-btn:active { transform: scale(0.96); }
+
+/* Mobile Sticky Header & Glass Drawer (hidden on desktop >= 1024px) */
+.lb-mobile-header {
+  display: none;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sidebar);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--sidebar-border);
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+}
+
+.lb-mobile-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lb-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer);
+  background: var(--surface-backdrop);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-base) ease;
+}
+.lb-drawer-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Main Content Area (LeiBox exact desktop spacing: lg:pt-16 lg:pr-8 lg:pl-72) */
+.lb-main {
+  min-height: 100vh;
+  padding: 72px 32px 56px var(--lb-main-pl);
+}
+
+.lb-container {
+  width: 100%;
+  max-width: var(--lb-max-w);
+  margin: 0 auto;
+}
+
+/* Editorial Page Header (LeiBox exact typography) */
+.lb-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 28px;
+}
+
+.lb-page-head h1,
+.lb-page-head h2 {
+  margin: 0;
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  color: var(--foreground);
+}
+
+.lb-page-head p {
+  margin: 8px 0 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  max-width: 680px;
+}
+
+.lb-page-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+/* ==========================================================================
+   LeiBox Liquid Glass Component Primitives
+   ========================================================================== */
+
+/* 1. Glass Cards & Surfaces */
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 22px 24px;
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--duration-base) ease, box-shadow var(--duration-base) ease;
+}
+
+.card-glass {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+
+/* 2. Buttons (LeiBox Monochrome Submit + Liquid Glass + Azure Action) */
+.btn {
+  --mx: 50%;
+  --my: 50%;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 16px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  overflow: hidden;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    box-shadow var(--duration-base) ease,
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120px circle at var(--mx) var(--my), rgba(255, 255, 255, 0.22), transparent 65%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-base) ease;
+}
+.btn:hover:not(:disabled)::before { opacity: 1; }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+  box-shadow: 0 2px 10px -3px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 88%, var(--background));
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* LeiBox Signature Liquid Glass Action Button (vivid blue refraction) */
+.btn-action {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--action-blue) 92%, #ffffff 8%), var(--action-blue));
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+  border-radius: var(--radius-full);
+  box-shadow: var(--action-blue-glow);
+}
+.btn-action:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--action-blue-hover) 90%, #ffffff 10%), var(--action-blue-hover));
+  transform: translateY(-1px);
+}
+
+.btn-secondary {
+  background: var(--glass-bg);
+  color: var(--foreground);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow: var(--glass-highlight), var(--shadow-xs);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--muted);
+  border-color: var(--glass-border-strong);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+  border-color: var(--border);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+  border-color: var(--border-strong);
+}
+
+.btn-danger {
+  background: var(--status-bad-bg);
+  color: var(--status-bad);
+  border-color: var(--status-bad-border);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--status-bad);
+  color: #ffffff;
+  border-color: var(--status-bad);
+}
+
+.btn-lg { height: 44px; padding: 0 22px; font-size: 14px; border-radius: var(--radius-lg); }
+.btn-sm { height: 32px; padding: 0 12px; font-size: 12.5px; border-radius: var(--radius-sm); }
+.btn-xs { height: 28px; padding: 0 10px; font-size: 12px; border-radius: var(--radius-xs); }
+
+.link-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+.link-btn:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+/* 3. Liquid Glass Segmented Tabs (LeiBox 玻璃分段标签) */
+.lb-glass-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+  border: 1px solid var(--border-subtle);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.lb-glass-tabs::-webkit-scrollbar { display: none; }
+
+.lb-glass-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: var(--radius-full);
+  background: var(--glass-thumb-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-thumb-shadow);
+  backdrop-filter: blur(12px) saturate(1.5);
+  -webkit-backdrop-filter: blur(12px) saturate(1.5);
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 340ms var(--ease-spring),
+    width 340ms var(--ease-spring),
+    opacity 160ms ease;
+}
+.lb-glass-thumb.is-ready { opacity: 1; }
+
+.lb-glass-tabs > button {
+  position: relative;
+  z-index: 2;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: color var(--duration-fast) ease;
+}
+.lb-glass-tabs > button:hover { color: var(--foreground); }
+.lb-glass-tabs > button.active { color: var(--foreground); }
+
+/* 4. Inputs & Selects (LeiBox Glass Input) */
+.input {
+  width: 100%;
+  padding: 9px 12px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input);
+  background: color-mix(in srgb, var(--background) 88%, var(--muted) 12%);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+.input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.input:focus {
+  border-color: var(--foreground);
+  background: var(--background);
+  box-shadow: var(--focus-ring);
+}
+.input::placeholder { color: var(--muted-foreground); opacity: 0.72; }
+.input-sm { height: 34px; padding: 6px 10px; font-size: 13px; border-radius: var(--radius-sm); }
+.input-lg { height: 44px; padding: 10px 14px; font-size: 14px; border-radius: var(--radius-lg); }
+.textarea { height: auto; min-height: 112px; resize: vertical; line-height: 1.55; padding: 10px 12px; }
+
+/* 5. Liquid Glass Switch (LeiBox 玻璃开关 for checkboxes) */
+.check-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13.5px;
+  color: var(--foreground);
+  user-select: none;
+}
+
+.check-line input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: 0;
+  transition: background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+.check-line input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 260ms var(--ease-spring), width 180ms ease, background-color 200ms ease;
+}
+.check-line input[type="checkbox"]:active::after {
   width: 20px;
-  height: 20px;
+  background: rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(6px);
+}
+.check-line input[type="checkbox"]:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.check-line input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+  background: var(--primary-foreground);
+}
+.check-line input[type="checkbox"]:checked:active::after {
+  transform: translateX(12px);
+}
+.check-line input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.check-line input[type="radio"] {
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+/* 6. Outlined Pills & Badges (LeiBox tag chips) */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.pill-accent {
+  background: var(--status-info-bg);
+  color: var(--status-info);
+  border-color: var(--status-info-border);
+}
+.pill-ok {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border-color: var(--status-ok-border);
+}
+.pill-warn {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border-color: var(--status-warn-border);
+}
+.pill-bad {
+  background: var(--status-bad-bg);
+  color: var(--status-bad);
+  border-color: var(--status-bad-border);
+}
+.pill-muted {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border-color: var(--border);
+}
+
+/* 7. Glass Modal Dialog (LeiBox 玻璃对话框) */
+.modal-backdrop,
+.cloud-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: var(--surface-backdrop);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: lbFadeIn 180ms ease;
+}
+
+.modal-dialog,
+.cloud-modal {
+  width: 100%;
+  max-width: 600px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-2xl);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--popover);
+  box-shadow: var(--glass-highlight), var(--shadow-elevated);
+  overflow: hidden;
+  animation: lbModalIn 240ms var(--ease-standard);
+}
+
+.modal-head,
+.cloud-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-head h3,
+.cloud-modal-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.modal-body {
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.icon-close {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+.icon-close:hover { background: var(--muted); color: var(--foreground); }
+
+/* 8. Liquid Glass Toast Notifications (LeiBox 玻璃消息通知) */
+.toast-root {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-bg-strong);
+  color: var(--foreground);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  box-shadow: var(--glass-highlight), var(--shadow-elevated);
+  font-size: 13px;
+  font-weight: 500;
+  animation: lbToastIn 260ms var(--ease-spring);
+}
+.toast.ok { border-color: var(--status-ok-border); }
+.toast.bad { border-color: var(--status-bad-border); color: var(--status-bad); }
+.toast.warn { border-color: var(--status-warn-border); }
+
+@keyframes lbFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes lbModalIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lbToastIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ==========================================================================
+   Responsive Breakpoints (LeiBox lg = 1024px)
+   ========================================================================== */
+@media (max-width: 1023px) {
+  .lb-sidebar {
+    top: 12px;
+    bottom: 12px;
+    left: 12px;
+    z-index: calc(var(--z-drawer) + 1);
+    width: min(280px, calc(100vw - 32px));
+    transform: translateX(calc(-100% - 24px));
+    transition: transform 280ms var(--ease-standard);
+  }
+  .lb-sidebar.drawer-open {
+    transform: translateX(0);
+  }
+  .lb-floating-bar {
+    display: none !important;
+  }
+  .lb-mobile-header {
+    display: flex;
+  }
+  .lb-main {
+    padding: 24px 16px 44px;
+  }
+  .lb-page-head h1,
+  .lb-page-head h2 {
+    font-size: 24px;
+  }
+  .lb-glass-tabs > button {
+    font-size: 12px;
+    padding: 6px 10px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

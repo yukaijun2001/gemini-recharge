@@ -5,7 +5,6 @@ const appState = {
   temp2faToken: null,
   plans: [],
   countries: [],
-  cdks: [],
   cards: [],
   orders: [],
   settings: null
@@ -121,6 +120,24 @@ function statusPill(st) {
 }
 
 // ---------- Auth ----------
+function getSafeNextRedirect() {
+  try {
+    const raw = String(new URLSearchParams(location.search).get('next') || '').trim();
+    if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '';
+    if (raw === '/admin' || raw.startsWith('/admin/')) return '';
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+function redirectToNextIfRequested() {
+  const target = getSafeNextRedirect();
+  if (!target) return false;
+  location.replace(target);
+  return true;
+}
+
 function showSetupScreen() {
   $('admin-shell').classList.add('hidden');
   $('auth-screen').classList.remove('hidden');
@@ -150,6 +167,14 @@ function showAdminShell(admin) {
   renderAdminProfile(admin);
   switchTab('overview');
   checkPortalUpdate({ silent: true });
+}
+
+function showAuthScreenForTarget() {
+  showAuthScreen();
+  const nextTarget = getSafeNextRedirect();
+  if (nextTarget) {
+    $('auth-subtitle').textContent = '个人直用模式：登录后将自动进入订阅开通工作台';
+  }
 }
 
 function renderAdminProfile(admin) {
@@ -203,6 +228,7 @@ $('setup-form')?.addEventListener('submit', async (e) => {
       method: 'POST',
       body: JSON.stringify({ username, password, settings: initialSettings })
     });
+    if (res.settings?.configured?.upstream && redirectToNextIfRequested()) return;
     toast('初始化完成，已自动登录管理后台', 'ok');
     showAdminShell(res.admin);
     if (!res.settings?.configured?.upstream) {
@@ -236,6 +262,7 @@ $('login-form').addEventListener('submit', async (e) => {
       $('login-2fa-code').value = '';
       $('login-2fa-code').focus();
     } else {
+      if (redirectToNextIfRequested()) return;
       toast('登录成功', 'ok');
       showAdminShell(res.admin);
     }
@@ -259,6 +286,7 @@ $('twofa-form').addEventListener('submit', async (e) => {
       })
     });
     toast(res.usedBackup ? '已使用一次性恢复码登录' : '2FA 验证通过', 'ok');
+    if (redirectToNextIfRequested()) return;
     showAdminShell(res.admin);
   } catch (err) {
     toast(err.message, 'bad');
@@ -268,15 +296,16 @@ $('twofa-form').addEventListener('submit', async (e) => {
 });
 
 $('btn-back-login').addEventListener('click', showAuthScreen);
-$('btn-logout').addEventListener('click', async () => {
-  await api('/api/admin/auth/logout', { method: 'POST' }).catch(() => {});
-  showAuthScreen();
+document.querySelectorAll('[data-admin-logout], #btn-logout').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    await api('/api/admin/auth/logout', { method: 'POST' }).catch(() => {});
+    showAuthScreen();
+  });
 });
 
 // ---------- Tabs ----------
 const TAB_LOADERS = {
   overview: loadOverview,
-  cdks: () => Promise.all([loadPlansCache(), loadCountriesCache()]).then(loadCdks),
   plans: () => loadCountriesCache().then(loadPlans),
   orders: loadOrders,
   countries: loadCountries,
@@ -302,12 +331,6 @@ document.addEventListener('click', (e) => {
 async function loadPlansCache() {
   const res = await api('/api/admin/plans');
   appState.plans = res.plans || [];
-  const sel = $('cdk-filter-plan');
-  if (sel) {
-    const prev = sel.value;
-    sel.innerHTML = '<option value="">全部套餐</option>' + appState.plans.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-    sel.value = prev;
-  }
 }
 
 async function loadCountriesCache() {
@@ -345,7 +368,7 @@ async function loadOverview() {
     const s = res.stats;
     $('overview-stats').innerHTML = [
       { label: '今日 / 累计订单', val: `${s.ordersToday} / ${s.ordersTotal}`, sub: `进行中 ${s.ordersRunning} · 成功率 ${s.successRate}%` },
-      { label: '未使用有效 CDK', val: s.cdksUnused, sub: `总生成 ${s.cdksTotal} · 已使用 ${s.cdksUsed}` },
+      { label: '使用模式', val: '个人直用', sub: 'CDK 已禁用 · 登录后直接开通' },
       { label: '卡池可用卡 / 剩余次数', val: `${s.cardStats.active} 张 / ${s.cardStats.remainingUses} 次`, sub: `耗尽 ${s.cardStats.exhausted} · 拒付 ${s.cardStats.declined}` },
       { label: '启用套餐 / 国家地区', val: `${s.activePlans} / ${s.activeCountries}`, sub: `成功订单 ${s.ordersSuccess} · 失败 ${s.ordersFailed}` }
     ].map((item) => `
@@ -360,7 +383,6 @@ async function loadOverview() {
     $('overview-orders-body').innerHTML = orders.length
       ? orders.map((o) => `<tr>
           <td class="mono">${esc(o.orderNo)}</td>
-          <td class="mono">${esc(o.cdkCode)}</td>
           <td>${esc(o.planName)}</td>
           <td class="mono">${esc(o.email || '-')}</td>
           <td>${esc(o.countryCode)}${o.lockedRegion ? ` <span class="pill">锁区 ${esc(o.lockedRegion)}</span>` : ''}</td>
@@ -374,7 +396,7 @@ async function loadOverview() {
           }${o.status === 'SUCCESS' && o.autoRenewCancelled ? ' <span class="pill pill-ok">已自动取消次月订阅</span>' : ''}</td>
           <td class="muted">${esc(fmtTime(o.createdAt))}</td>
         </tr>`).join('')
-      : '<tr><td colspan="8" class="muted">暂无兑换订单</td></tr>';
+      : '<tr><td colspan="7" class="muted">暂无开通订单</td></tr>';
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -443,7 +465,7 @@ async function checkPortalUpdate({ silent = false } = {}) {
 
 async function handleApplySelfUpdate(btn) {
   const targetVer = btn?.dataset?.targetVer || '最新';
-  if (!confirm(`确认立即一键在线更新至 v${targetVer}？\n\n更新过程会自动保留您的数据库、卡池、CDK 和 .env 配置，并先备份旧版本文件；完成后服务将自动重启（约 3–8 秒）。`)) {
+  if (!confirm(`确认立即一键在线更新至 v${targetVer}？\n\n更新过程会自动保留您的数据库、卡池和 .env 配置，并先备份旧版本文件；完成后服务将自动重启（约 3–8 秒）。`)) {
     return;
   }
   const progress = $('update-apply-progress');
@@ -513,130 +535,6 @@ $('btn-test-upstream-quick').addEventListener('click', async () => {
   }
 });
 
-// ---------- 2. CDKs ----------
-async function loadCdks() {
-  try {
-    const qs = new URLSearchParams({
-      status: $('cdk-filter-status').value,
-      planId: $('cdk-filter-plan').value,
-      q: $('cdk-filter-q').value.trim()
-    });
-    const res = await api(`/api/admin/cdks?${qs}`);
-    appState.cdks = res.cdks || [];
-    const body = $('cdks-body');
-    if (!appState.cdks.length) {
-      body.innerHTML = '<tr><td colspan="9" class="muted">暂无符合条件的 CDK</td></tr>';
-      return;
-    }
-    body.innerHTML = appState.cdks.map((c) => `<tr>
-      <td><input type="checkbox" class="cdk-chk" value="${esc(c.id)}"></td>
-      <td class="mono"><strong>${esc(c.code)}</strong></td>
-      <td>${esc(c.planName)}</td>
-      <td>${c.countryOverride ? esc(c.countryOverride) : '<span class="muted">按套餐</span>'}</td>
-      <td>${statusPill(c.effectiveStatus)}</td>
-      <td class="mono">${esc(c.usedEmail || '-')}</td>
-      <td class="muted">${esc(c.batchNote || '-')}</td>
-      <td class="muted">${c.expiresAt ? esc(fmtTime(c.expiresAt)) : '长期'}</td>
-      <td class="inline">
-        ${c.effectiveStatus === 'unused'
-          ? `<button class="btn btn-ghost btn-xs" data-cdk-act="disable" data-id="${esc(c.id)}">禁用</button>`
-          : (c.effectiveStatus !== 'used' ? `<button class="btn btn-secondary btn-xs" data-cdk-act="release" data-id="${esc(c.id)}">释放可用</button>` : '')}
-        <button class="btn btn-danger btn-xs" data-cdk-act="delete" data-id="${esc(c.id)}">删除</button>
-      </td>
-    </tr>`).join('');
-  } catch (err) {
-    toast(err.message, 'bad');
-  }
-}
-
-$('btn-load-cdks').addEventListener('click', loadCdks);
-$('cdk-check-all').addEventListener('change', (e) => {
-  document.querySelectorAll('.cdk-chk').forEach((c) => { c.checked = e.target.checked; });
-});
-
-$('btn-export-cdks').addEventListener('click', () => {
-  const unused = appState.cdks.filter((c) => c.effectiveStatus === 'unused').map((c) => c.code);
-  if (!unused.length) return toast('当前筛选结果中没有未使用的 CDK', 'bad');
-  const blob = new Blob([unused.join('\n')], { type: 'text/plain;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `cdks-unused-${Date.now()}.txt`;
-  a.click();
-});
-
-$('btn-batch-del-cdks').addEventListener('click', async () => {
-  const ids = [...document.querySelectorAll('.cdk-chk:checked')].map((el) => el.value);
-  if (!ids.length) return toast('请先勾选要删除的 CDK', 'bad');
-  if (!confirm(`确认删除已选中的 ${ids.length} 个 CDK？`)) return;
-  try {
-    const r = await api('/api/admin/cdks/batch-action', { method: 'POST', body: JSON.stringify({ action: 'delete', ids }) });
-    toast(`已删除 ${r.affected} 个 CDK`, 'ok');
-    loadCdks();
-  } catch (err) {
-    toast(err.message, 'bad');
-  }
-});
-
-$('btn-open-cdk-gen').addEventListener('click', () => {
-  const planOpts = appState.plans.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.upstreamPlanId)})</option>`).join('');
-  const countryOpts = '<option value="">不覆盖（跟随套餐配置）</option>'
-    + appState.countries.filter((c) => c.enabled).map((c) => `<option value="${esc(c.code)}">${esc(c.flag || '')} ${esc(c.name)} (${esc(c.code)})</option>`).join('');
-  openModal('批量生成 CDK', `
-    <form id="cdk-gen-form" class="form-grid">
-      <label>绑定套餐
-        <select name="planId" class="input" required>${planOpts}</select>
-      </label>
-      <label>生成数量 (1–500)
-        <input name="count" class="input" type="number" min="1" max="500" value="10" required>
-      </label>
-      <label>卡密前缀
-        <input name="prefix" class="input mono" value="GMN" maxlength="8">
-      </label>
-      <label>强制指定国家地区（可选）
-        <select name="countryOverride" class="input">${countryOpts}</select>
-      </label>
-      <label>批次备注
-        <input name="batchNote" class="input" placeholder="如：渠道A 12月批次">
-      </label>
-      <label>过期时间（留空表示长期有效）
-        <input name="expiresAt" class="input" type="datetime-local">
-      </label>
-      <div class="span-2"><button class="btn btn-primary full" type="submit">立即生成</button></div>
-    </form>
-    <div id="cdk-gen-output" class="hidden" style="margin-top:14px;">
-      <label>生成结果（可直接复制发卡）：
-        <textarea id="cdk-gen-codes" class="input mono" rows="7" readonly></textarea>
-      </label>
-      <button class="btn btn-secondary btn-sm" id="btn-copy-gen-cdks" type="button" style="margin-top:8px;">一键复制全部</button>
-    </div>
-  `);
-  $('cdk-gen-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      const res = await api('/api/admin/cdks/generate', {
-        method: 'POST',
-        body: JSON.stringify({
-          planId: fd.get('planId'),
-          count: Number(fd.get('count')),
-          prefix: fd.get('prefix'),
-          countryOverride: fd.get('countryOverride'),
-          batchNote: fd.get('batchNote'),
-          expiresAt: fd.get('expiresAt') ? new Date(fd.get('expiresAt')).toISOString() : null
-        })
-      });
-      const codes = (res.cdks || []).map((c) => c.code).join('\n');
-      $('cdk-gen-codes').value = codes;
-      $('cdk-gen-output').classList.remove('hidden');
-      $('btn-copy-gen-cdks').onclick = () => navigator.clipboard?.writeText(codes).then(() => toast('已复制全部 CDK', 'ok'));
-      toast(`成功生成 ${res.cdks.length} 个 CDK`, 'ok');
-      loadCdks();
-    } catch (err) {
-      toast(err.message, 'bad');
-    }
-  });
-});
-
 // ---------- 3. Plans ----------
 function formatPlanModeSummary(p) {
   if ((p.serviceType || 'gemini') === 'gpt') {
@@ -662,7 +560,6 @@ async function loadPlans() {
       <td>${esc(p.storage || '-')} / ${esc(p.displayPrice || '-')}</td>
       <td>${esc(p.defaultCountry)} · ${p.allowUserCountry ? '允许自选' : '锁定地区'}</td>
       <td class="mono">${esc(p.cardGroupTag || '不限分组')}</td>
-      <td><strong>${esc(p.unusedCdkCount || 0)}</strong></td>
       <td>${p.enabled ? '<span class="pill pill-ok">启用</span>' : '<span class="pill pill-muted">停用</span>'}</td>
       <td class="inline">
         <button class="btn btn-ghost btn-xs" data-plan-edit="${esc(p.id)}">编辑</button>
@@ -802,7 +699,6 @@ async function loadOrders() {
         const boundLast4 = o.boundCardLast4 || (String(o.cardMasked || '').match(/(\d{4})\b/)?.[1] || '');
         return `<tr>
           <td class="mono"><strong>${esc(o.orderNo)}</strong></td>
-          <td class="mono">${esc(o.cdkCode)}</td>
           <td><div>${esc(o.planName)}</div><div style="margin-top:3px;">${modeLabel}</div></td>
           <td class="mono">${esc(o.email || '-')}</td>
           <td>${esc(o.countryCode)}${o.currency ? `<span class="muted">/${esc(o.currency)}</span>` : ''}${o.lockedRegion ? ` <span class="pill">锁区 ${esc(o.lockedRegion)}</span>` : ''}</td>
@@ -828,12 +724,11 @@ async function loadOrders() {
             ${o.status === 'RUNNING' && o.stage === 'AWAITING_3DS' ? `<button class="btn btn-primary btn-xs" data-ord-3ds="${esc(o.id)}">人工 3DS 验证</button>` : ''}
             <button class="btn btn-ghost btn-xs" data-ord-detail="${esc(o.id)}">详情</button>
             ${['RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-secondary btn-xs" data-ord-sync="${esc(o.id)}">同步</button><button class="btn btn-danger btn-xs" data-ord-cancel="${esc(o.id)}">取消</button>` : ''}
-            ${o.status === 'FAILED' && !o.cdkRefunded ? `<button class="btn btn-secondary btn-xs" data-ord-refund="${esc(o.id)}">退CDK</button>` : ''}
             ${!['RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-danger btn-xs" data-ord-del="${esc(o.id)}">删</button>` : ''}
           </td>
         </tr>`;
       }).join('')
-      : '<tr><td colspan="9" class="muted">暂无兑换订单</td></tr>';
+      : '<tr><td colspan="8" class="muted">暂无开通订单</td></tr>';
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -866,12 +761,12 @@ function openRegionConfirmModal(orderId) {
       <div><span class="muted">原下单地区</span><div id="rc-order-region" class="mono"><strong>${esc(cached.countryCode || '-')}</strong></div></div>
       <div><span class="muted">账号支付锁区（只能该区提交）</span><div id="rc-locked-region" class="mono"><strong style="color:var(--warn,#d97706);">${esc(currentLocked || '读取中')}</strong></div></div>
       <div><span class="muted">目标套餐</span><div>${esc(cached.planName || '-')} (${esc(cached.upstreamPlanId || '-')})</div></div>
-      <div><span class="muted">CDK</span><div class="mono">${esc(cached.cdkCode || '-')}</div></div>
+      <div><span class="muted">使用模式</span><div>个人直用</div></div>
     </div>
-    <div class="muted" style="font-size:12px;margin-bottom:12px;">提示：该 Google 账号的支付资料已锁定在上方国家，Google 仅允许按锁定地区继续提交订阅付款，无法切换其他地区。如同意按锁定地区继续扣款请点击「继续执行」；如不同意请点击「取消并退回 CDK」。</div>
+    <div class="muted" style="font-size:12px;margin-bottom:12px;">提示：该 Google 账号的支付资料已锁定在上方国家，Google 仅允许按锁定地区继续提交订阅付款，无法切换其他地区。如同意按锁定地区继续扣款请点击「继续执行」；如不同意请点击「拒绝并取消订单」。</div>
     <div class="inline" style="gap:10px;flex-wrap:wrap;">
       <button id="rc-btn-continue" class="btn btn-primary" type="button">✅ 按锁定地区 (${esc(currentLocked || '锁定区')}) 继续执行付款</button>
-      <button id="rc-btn-cancel" class="btn btn-danger" type="button">❌ 拒绝并取消订单（退回 CDK）</button>
+      <button id="rc-btn-cancel" class="btn btn-danger" type="button">❌ 拒绝并取消订单</button>
     </div>
   `, { onClose: stop });
 
@@ -932,7 +827,7 @@ function openRegionConfirmModal(orderId) {
 
   const submitDecision = async (action) => {
     if (closed) return;
-    if (action === 'cancel' && !confirm(`确认拒绝锁区（${currentLocked || '其他区'}）订单并取消？取消后不扣款且 CDK 将按设置释放。`)) return;
+    if (action === 'cancel' && !confirm(`确认拒绝锁区（${currentLocked || '其他区'}）订单并取消？取消后不扣款。`)) return;
     btnContinue.disabled = true;
     btnCancel.disabled = true;
     try {
@@ -1413,15 +1308,11 @@ async function loadSettings() {
     setVal('set-poll-ms', settings.pollIntervalMs || 3000);
     setVal('set-timeout-sec', settings.orderTimeoutSec || 360);
     setVal('set-low-card', settings.lowCardThreshold ?? 3);
-    setVal('set-low-cdk', settings.lowCdkThreshold ?? 5);
     setVal('set-max-email-failures', settings.maxEmailFailures ?? 5);
-    setVal('set-max-cdk-refunds', settings.maxCdkAutoRefunds ?? 3);
-    setVal('set-cdk-cooldown-sec', Math.round(Number(settings.cdkRetryCooldownMs ?? 15000) / 1000));
     setVal('set-session-ttl-hours', settings.adminSessionTtlHours ?? 12);
     setChecked('set-extension-only-auth', settings.extensionOnlyAuth !== false);
     setChecked('set-cloud-login-enabled', Boolean(settings.cloudLoginEnabled));
     setChecked('set-pause-region-lock', settings.pauseOnRegionLock !== false);
-    setChecked('set-auto-refund', settings.autoRefundCdkOnFail);
     setChecked('set-auto-decline', settings.autoDeclineCardOnPaymentDeclined);
     setVal('set-site-name', settings.siteName || '');
     setVal('set-site-sub', settings.siteSubtitle || '');
@@ -1453,7 +1344,6 @@ async function loadSettings() {
     setChecked('tg-ev-3ds', ev.orderThreeDs !== false);
     setChecked('tg-ev-region-lock', ev.orderRegionLock !== false);
     setChecked('tg-ev-lowcard', ev.lowCard !== false);
-    setChecked('tg-ev-lowcdk', ev.lowCdk !== false);
     setChecked('tg-ev-login', ev.adminLogin !== false);
   } catch (err) {
     toast(err.message, 'bad');
@@ -1496,7 +1386,6 @@ $('tg-form').addEventListener('submit', async (e) => {
           orderThreeDs: $('tg-ev-3ds')?.checked !== false,
           orderRegionLock: $('tg-ev-region-lock')?.checked !== false,
           lowCard: $('tg-ev-lowcard').checked,
-          lowCdk: $('tg-ev-lowcdk').checked,
           adminLogin: $('tg-ev-login').checked
         }
       })
@@ -1545,7 +1434,6 @@ $('btn-clear-tg-token')?.addEventListener('click', async () => {
 $('settings-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const cooldownSec = Number($('set-cdk-cooldown-sec')?.value ?? 15);
     await api('/api/admin/settings', {
       method: 'PUT',
       body: JSON.stringify({
@@ -1563,12 +1451,8 @@ $('settings-form').addEventListener('submit', async (e) => {
         pollIntervalMs: Number($('set-poll-ms').value),
         orderTimeoutSec: Number($('set-timeout-sec').value),
         lowCardThreshold: Number($('set-low-card').value),
-        lowCdkThreshold: Number($('set-low-cdk').value),
         maxEmailFailures: Number($('set-max-email-failures')?.value ?? 5),
-        maxCdkAutoRefunds: Number($('set-max-cdk-refunds')?.value ?? 3),
-        cdkRetryCooldownMs: Number.isFinite(cooldownSec) && cooldownSec >= 0 ? Math.round(cooldownSec * 1000) : 15000,
         adminSessionTtlHours: Number($('set-session-ttl-hours')?.value ?? 12),
-        autoRefundCdkOnFail: $('set-auto-refund').checked,
         autoDeclineCardOnPaymentDeclined: $('set-auto-decline').checked,
         siteName: $('set-site-name').value.trim(),
         siteSubtitle: $('set-site-sub').value.trim(),
@@ -1767,25 +1651,6 @@ $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
 
 document.addEventListener('click', async (e) => {
-  const cdkBtn = e.target.closest('[data-cdk-act]');
-  if (cdkBtn) {
-    const { cdkAct, id } = cdkBtn.dataset;
-    try {
-      if (cdkAct === 'delete') {
-        if (!confirm('确认删除该 CDK？')) return;
-        await api(`/api/admin/cdks/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      } else {
-        await api(`/api/admin/cdks/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: cdkAct === 'disable' ? 'disabled' : 'unused' })
-        });
-      }
-      toast('操作成功', 'ok');
-      loadCdks();
-    } catch (err) { toast(err.message, 'bad'); }
-    return;
-  }
-
   const planEdit = e.target.closest('[data-plan-edit]');
   if (planEdit) {
     const p = appState.plans.find((x) => x.id === planEdit.dataset.planEdit);
@@ -1894,7 +1759,7 @@ document.addEventListener('click', async (e) => {
         </div>
       ` : ''}
       <div class="form-grid" style="margin-bottom:14px;">
-        <div><span class="muted">CDK</span><div class="mono">${esc(o.cdkCode)}</div></div>
+        ${o.cdkCode ? `<div><span class="muted">历史 CDK</span><div class="mono">${esc(o.cdkCode)}</div></div>` : '<div><span class="muted">使用模式</span><div>个人直用（免 CDK）</div></div>'}
         <div><span class="muted">套餐 / 模式</span><div>${esc(o.planName)} (${esc(o.upstreamPlanId)}) · <strong>${esc(modeText)}</strong></div></div>
         <div><span class="muted">${isGpt ? 'ChatGPT 账号' : 'Google 账号'}</span><div class="mono">${esc(o.email || '-')}</div></div>
         <div><span class="muted">地区 / 代理</span><div class="mono">${esc(o.countryCode)}${o.currency ? `/${esc(o.currency)}` : ''}${o.lockedRegion ? `（锁区 ${esc(o.lockedRegion)}）` : ''} · ${esc(o.proxyUsed || '无')}</div></div>
@@ -1951,20 +1816,10 @@ document.addEventListener('click', async (e) => {
 
   const ordCancel = e.target.closest('[data-ord-cancel]');
   if (ordCancel) {
-    if (!confirm('确认取消该订单并释放 CDK？')) return;
+    if (!confirm('确认取消该订单？')) return;
     try {
       await api(`/api/admin/orders/${encodeURIComponent(ordCancel.dataset.ordCancel)}/cancel`, { method: 'POST', body: '{}' });
       toast('订单已取消', 'ok');
-      loadOrders();
-    } catch (err) { toast(err.message, 'bad'); }
-    return;
-  }
-
-  const ordRefund = e.target.closest('[data-ord-refund]');
-  if (ordRefund) {
-    try {
-      await api(`/api/admin/orders/${encodeURIComponent(ordRefund.dataset.ordRefund)}/refund-cdk`, { method: 'POST', body: '{}' });
-      toast('已手动释放 CDK 为未使用', 'ok');
       loadOrders();
     } catch (err) { toast(err.message, 'bad'); }
     return;
@@ -1984,6 +1839,11 @@ document.addEventListener('click', async (e) => {
 // ---------- Auto / Light / Dark Theme ----------
 const THEME_MODES = ['auto', 'light', 'dark'];
 const THEME_LABELS = { auto: '自动', light: '浅色', dark: '深色' };
+const ADMIN_THEME_SVGS = {
+  auto: '<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18" fill="currentColor" stroke="none" opacity="0.28"/></svg>',
+  light: '<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  dark: '<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+};
 const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
 function applyAdminTheme(mode) {
@@ -1993,6 +1853,10 @@ function applyAdminTheme(mode) {
   const label = THEME_LABELS[safe];
   if ($('admin-theme-toggle')) $('admin-theme-toggle').textContent = label;
   if ($('auth-theme-toggle')) $('auth-theme-toggle').textContent = `主题：${label}`;
+  if ($('mobile-admin-theme-toggle')) {
+    $('mobile-admin-theme-toggle').innerHTML = ADMIN_THEME_SVGS[safe];
+    $('mobile-admin-theme-toggle').title = `主题：${label}（点击切换）`;
+  }
 }
 
 function cycleAdminTheme() {
@@ -2007,7 +1871,9 @@ systemDarkQuery.addEventListener?.('change', () => {
     applyAdminTheme('auto');
   }
 });
-$('admin-theme-toggle')?.addEventListener('click', cycleAdminTheme);
+document.querySelectorAll('[data-admin-theme-toggle]').forEach((btn) => {
+  btn.addEventListener('click', cycleAdminTheme);
+});
 $('auth-theme-toggle')?.addEventListener('click', cycleAdminTheme);
 applyAdminTheme(localStorage.getItem('portal_admin_theme') || 'auto');
 
@@ -2020,8 +1886,9 @@ applyAdminTheme(localStorage.getItem('portal_admin_theme') || 'auto');
       return;
     }
     const res = await api('/api/admin/auth/me');
+    if (redirectToNextIfRequested()) return;
     showAdminShell(res.admin);
   } catch {
-    showAuthScreen();
+    showAuthScreenForTarget();
   }
 })();
