@@ -1,10 +1,15 @@
 import fs from 'node:fs';
 import express from 'express';
-import { createRequireAdmin } from '../utils/admin-auth.js';
+import { createRequireAuth } from '../utils/admin-auth.js';
 import { adaptExtensionZipBuffer } from '../utils/extension-zip.js';
 
 function clientIp(req) {
   return String(req.ip || req.socket?.remoteAddress || 'unknown').trim();
+}
+
+function rateLimitKey(req) {
+  if (req.user?.id) return `user:${req.user.id}`;
+  return `ip:${clientIp(req)}`;
 }
 
 function createRateLimiter({ windowMs, max, error = 'RATE_LIMITED', message = '请求过于频繁，请稍后再试' }) {
@@ -18,12 +23,12 @@ function createRateLimiter({ windowMs, max, error = 'RATE_LIMITED', message = '�
   cleanup.unref?.();
 
   return (req, res, next) => {
-    const ip = clientIp(req);
+    const key = rateLimitKey(req);
     const now = Date.now();
-    let rec = hits.get(ip);
+    let rec = hits.get(key);
     if (!rec || rec.resetAt <= now) {
       rec = { count: 0, resetAt: now + windowMs };
-      hits.set(ip, rec);
+      hits.set(key, rec);
     }
     rec.count += 1;
     if (rec.count > max) {
@@ -47,22 +52,22 @@ function createMissGuard({ windowMs = 15 * 60 * 1000, maxMisses = 10, error = 'T
 
   return {
     isBlocked(req) {
-      const rec = misses.get(clientIp(req));
+      const rec = misses.get(rateLimitKey(req));
       return Boolean(rec && rec.resetAt > Date.now() && rec.count >= maxMisses);
     },
     recordMiss(req) {
-      const ip = clientIp(req);
+      const key = rateLimitKey(req);
       const now = Date.now();
-      let rec = misses.get(ip);
+      let rec = misses.get(key);
       if (!rec || rec.resetAt <= now) {
         rec = { count: 0, resetAt: now + windowMs };
-        misses.set(ip, rec);
+        misses.set(key, rec);
       }
       rec.count += 1;
       return rec.count;
     },
     clear(req) {
-      misses.delete(clientIp(req));
+      misses.delete(rateLimitKey(req));
     },
     reject(res) {
       return res.status(429).json({ ok: false, error, message });
@@ -71,7 +76,7 @@ function createMissGuard({ windowMs = 15 * 60 * 1000, maxMisses = 10, error = 'T
 }
 
 export function mountPublicRoutes({ app, db, redeemService }) {
-  const requireAdmin = createRequireAdmin(db);
+  const requireAuth = createRequireAuth(db);
   const slotLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '创建授权会话过于频繁，请稍后再试' });
   const cookieLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '提交 Cookie 过于频繁，请稍后再试' });
   const redeemLimiter = createRateLimiter({ windowMs: 60_000, max: 15, message: '提交开通请求过于频繁，请稍后再试' });
@@ -80,10 +85,10 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     windowMs: 15 * 60 * 1000,
     maxMisses: 12,
     error: 'FAKE_ORDER_BLOCKED',
-    message: '检测到连续异常/无效账号提交，当前 IP 已临时限制 15 分钟'
+    message: '检测到连续异常/无效账号提交，当前账号已临时限制 15 分钟'
   });
 
-  app.get('/api/public/config', requireAdmin, async (req, res) => {
+  app.get('/api/public/config', requireAuth, async (req, res) => {
     const settings = db.getPublicSettings();
     const plans = db.listPlans({ onlyEnabled: true }).map((p) => ({
       id: p.id,
@@ -108,15 +113,22 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       currency: c.currency
     }));
     const cloudLogin = await redeemService.getCloudLoginPublicStatus();
-    res.json({ settings, plans, countries, cloudLogin, admin: req.admin });
+    res.json({
+      settings,
+      plans,
+      countries,
+      cloudLogin,
+      user: req.user,
+      admin: req.admin
+    });
   });
 
-  app.get('/api/public/cloud-login/status', requireAdmin, lookupLimiter, async (_req, res) => {
+  app.get('/api/public/cloud-login/status', requireAuth, lookupLimiter, async (_req, res) => {
     const cloudLogin = await redeemService.getCloudLoginPublicStatus({ forceRefresh: true });
     return res.json({ ok: true, cloudLogin });
   });
 
-  app.get('/api/public/extension/download', requireAdmin, (req, res) => {
+  app.get('/api/public/extension/download', requireAuth, (req, res) => {
     const info = db.getLocalExtensionInfo();
     const filePath = db.getLocalExtensionFilePath();
     if (!info || !fs.existsSync(filePath)) {
@@ -169,7 +181,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     return res.end(outBuf);
   });
 
-  app.post('/api/public/cdk/verify', requireAdmin, (_req, res) => {
+  app.post('/api/public/cdk/verify', requireAuth, (_req, res) => {
     return res.status(410).json({
       ok: false,
       error: 'CDK_DISABLED',
@@ -177,16 +189,20 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     });
   });
 
-  app.post('/api/public/session/slot', requireAdmin, slotLimiter, express.json({ limit: '8kb' }), async (req, res) => {
+  app.post('/api/public/session/slot', requireAuth, slotLimiter, express.json({ limit: '8kb' }), async (req, res) => {
     const planId = String(req.body?.planId || '').trim();
-    const result = await redeemService.createRedeemSlot({ planId });
+    const result = await redeemService.createRedeemSlot({
+      planId,
+      ownerId: req.user.id,
+      sessionId: req.sessionId
+    });
     if (!result.ok) {
       return res.status(result.error === 'UPSTREAM_UNREACHABLE' ? 502 : 400).json(result);
     }
     return res.status(201).json(result);
   });
 
-  app.post('/api/public/session/:slotId/cookies', requireAdmin, cookieLimiter, express.json({ limit: '8mb' }), async (req, res) => {
+  app.post('/api/public/session/:slotId/cookies', requireAuth, cookieLimiter, express.json({ limit: '8mb' }), async (req, res) => {
     if (fakeOrderGuard.isBlocked(req)) return fakeOrderGuard.reject(res);
     if (db.getRawSettings().extensionOnlyAuth !== false) {
       return res.status(403).json({
@@ -198,6 +214,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     const { email, rawCookies } = req.body ?? {};
     const result = await redeemService.uploadManualCookies({
       slotId: req.params.slotId,
+      ownerId: req.user.id,
       email,
       rawCookies
     });
@@ -206,6 +223,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
         fakeOrderGuard.recordMiss(req);
       }
       const status = result.error === 'SLOT_EXPIRED' ? 410
+        : result.error === 'SLOT_FORBIDDEN' ? 403
         : result.error === 'EMAIL_FAIL_LIMIT_REACHED' ? 429
         : 400;
       return res.status(status).json(result);
@@ -214,13 +232,18 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     return res.json(result);
   });
 
-  app.get('/api/public/session/:slotId', requireAdmin, lookupLimiter, async (req, res) => {
-    const result = await redeemService.getSlotStatus(req.params.slotId);
-    if (!result.ok) return res.status(result.error === 'SLOT_EXPIRED' ? 410 : 400).json(result);
+  app.get('/api/public/session/:slotId', requireAuth, lookupLimiter, async (req, res) => {
+    const result = await redeemService.getSlotStatus(req.params.slotId, { ownerId: req.user.id });
+    if (!result.ok) {
+      const status = result.error === 'SLOT_EXPIRED' ? 410
+        : result.error === 'SLOT_FORBIDDEN' ? 403
+        : 400;
+      return res.status(status).json(result);
+    }
     return res.json(result);
   });
 
-  app.post('/api/public/redeem', requireAdmin, redeemLimiter, express.json({ limit: '128kb' }), async (req, res) => {
+  app.post('/api/public/redeem', requireAuth, redeemLimiter, express.json({ limit: '128kb' }), async (req, res) => {
     if (fakeOrderGuard.isBlocked(req)) return fakeOrderGuard.reject(res);
     const { planId, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession } = req.body ?? {};
     const isCloudLogin = String(authMode || '').trim().toLowerCase() === 'cloud_login';
@@ -234,7 +257,8 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       countryCode,
       useExistingCard,
       cardLast4,
-      gptSession
+      gptSession,
+      owner: req.user
     });
     if (!result.ok) {
       if ([
@@ -250,7 +274,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       }
       const status = result.error === 'MAINTENANCE_MODE' ? 503
         : result.error === 'CARD_POOL_EMPTY' || result.error === 'CLOUD_LOGIN_DISABLED' || result.error === 'CLOUD_NODE_OFFLINE' || result.error === 'CLOUD_NODE_SLOTS_FULL' ? 503
-        : result.error === 'CLOUD_LOGIN_NOT_AUTHORIZED' ? 403
+        : result.error === 'CLOUD_LOGIN_NOT_AUTHORIZED' || result.error === 'SLOT_FORBIDDEN' || result.error === 'MEMBER_DISABLED' || result.error === 'QUOTA_TOTAL_EXCEEDED' || result.error === 'QUOTA_DAILY_EXCEEDED' ? 403
         : result.error === 'SLOT_EXPIRED' ? 410
         : result.error === 'SLOT_BUSY' || result.error === 'EMAIL_ORDER_IN_PROGRESS' || result.error === 'CLOUD_LOGIN_ALREADY_ACTIVE' ? 409
         : result.error === 'EMAIL_FAIL_LIMIT_REACHED' || result.error === 'CLOUD_LOGIN_BUSY' || result.error === 'CLOUD_LOGIN_COOLDOWN' ? 429
@@ -261,18 +285,21 @@ export function mountPublicRoutes({ app, db, redeemService }) {
     return res.status(201).json(result);
   });
 
-  app.get('/api/public/orders/recent', requireAdmin, lookupLimiter, (_req, res) => {
-    const orders = db.listOrders({ limit: 20 }).map((order) => (
+  app.get('/api/public/orders/recent', requireAuth, lookupLimiter, (req, res) => {
+    const orders = db.listOrders({ ownerId: req.user.id, limit: 20 }).map((order) => (
       redeemService.publicOrderView(order, { maskEmailField: false })
     ));
     return res.json({ ok: true, orders });
   });
 
-  app.get('/api/public/orders/lookup', requireAdmin, lookupLimiter, async (req, res) => {
+  app.get('/api/public/orders/lookup', requireAuth, lookupLimiter, async (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) return res.status(400).json({ ok: false, error: 'QUERY_REQUIRED', message: '请输入订单号' });
     let order = db.getOrder(q) || db.getOrder(q.toUpperCase());
     if (!order) {
+      return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
+    }
+    if (req.user.role !== 'admin' && (order.ownerId || 'admin') !== req.user.id) {
       return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
     }
     if (order.status === 'RUNNING' && order.upstreamOrderId) {

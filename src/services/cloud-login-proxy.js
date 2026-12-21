@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
-import { getAdminSessionFromRequest } from '../utils/admin-auth.js';
+import { getSessionFromRequest } from '../utils/admin-auth.js';
 
 function rejectUpgrade(socket, statusCode = 403, message = 'Forbidden') {
   try {
@@ -22,7 +22,8 @@ export function attachCloudLoginWsProxy(httpServer, { redeemService, upstream, d
   httpServer.__cdkCloudLoginWsAttached = true;
 
   httpServer.on('upgrade', (req, clientSocket, head) => {
-    if (db && !getAdminSessionFromRequest(req, db)) {
+    const session = db ? getSessionFromRequest(req, db) : null;
+    if (db && !session) {
       return rejectUpgrade(clientSocket, 401, 'Unauthorized');
     }
     let url;
@@ -39,7 +40,9 @@ export function attachCloudLoginWsProxy(httpServer, { redeemService, upstream, d
 
     const orderNo = match[1];
     const token = String(url.searchParams.get('token') || '').trim();
-    const relay = redeemService?.getCloudLoginRelayTarget?.(orderNo, token);
+    const relay = redeemService?.getCloudLoginRelayTarget?.(orderNo, token, {
+      ownerId: session?.user?.id || null
+    });
     if (!relay) {
       return rejectUpgrade(clientSocket, 403, 'Forbidden');
     }

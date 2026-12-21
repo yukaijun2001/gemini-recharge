@@ -329,7 +329,30 @@ export class RedeemService {
   }
 
   resumePendingOrders() {
-    const active = this.db.listOrders({ limit: 100 })
+    // 清理上次进程异常退出残留的未建单 SUBMITTING 孤儿订单并释放卡片占用
+    const orphans = (this.db.state.orders || []).filter((o) => o.status === 'SUBMITTING' && !o.upstreamOrderId);
+    for (const orphan of orphans) {
+      if (orphan.cardId) {
+        this.db.finalizeCardUsage(orphan.cardId, {
+          succeeded: false,
+          declined: false,
+          errorNote: 'SERVER_RESTART_INTERRUPTED'
+        });
+      }
+      this.db.updateOrder(orphan.id, (o) => {
+        o.status = 'FAILED';
+        o.stage = 'SUBMIT_FAILED';
+        o.stageLabel = '服务重启中断，未成功提交上游';
+        o.errorCode = 'SERVER_RESTART_INTERRUPTED';
+        o.errorMessage = '服务重启导致提交中断，请重新发起开通';
+        o.finishedAt = new Date().toISOString();
+        o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: o.errorMessage });
+      });
+    }
+    if (typeof this.db.reconcileCardInUseCounts === 'function') {
+      this.db.reconcileCardInUseCounts();
+    }
+    const active = this.db.listOrders({ limit: 200 })
       .filter((o) => (o.status === 'RUNNING' || o.status === 'SUBMITTING') && o.upstreamOrderId);
     for (const order of active) {
       this._startPolling(order.id);
@@ -383,7 +406,7 @@ export class RedeemService {
     return out;
   }
 
-  getCloudLoginRelayTarget(orderNo, watchToken) {
+  getCloudLoginRelayTarget(orderNo, watchToken, { ownerId = null } = {}) {
     const key = String(orderNo || '').trim().toUpperCase();
     const rawTok = String(watchToken || '').trim();
     if (!key || !rawTok) return null;
@@ -392,11 +415,39 @@ export class RedeemService {
       if (relay) this.cloudLoginRelays.delete(key);
       return null;
     }
+    if (ownerId && relay.ownerId && relay.ownerId !== ownerId) {
+      return null;
+    }
     const providedHash = Buffer.from(crypto.createHash('sha256').update(rawTok).digest('hex'), 'utf8');
     const expectedHash = Buffer.from(String(relay.watchTokenHash || ''), 'utf8');
     if (!expectedHash.length || providedHash.length !== expectedHash.length) return null;
     if (!crypto.timingSafeEqual(providedHash, expectedHash)) return null;
     return relay;
+  }
+
+  _resolveOwner(owner) {
+    if (owner && typeof owner === 'object') {
+      const id = String(owner.id || owner.userId || 'admin').trim() || 'admin';
+      const role = owner.role === 'member' || id !== 'admin' ? 'member' : 'admin';
+      const displayName = String(owner.displayName || owner.name || owner.username || (role === 'admin' ? 'admin' : id)).trim();
+      return {
+        id,
+        role,
+        username: String(owner.username || displayName).trim(),
+        displayName,
+        cardGroupTag: String(owner.cardGroupTag || '').trim()
+      };
+    }
+    const admin = this.db.getAdminProfile?.();
+    const name = admin?.username || 'admin';
+    return { id: 'admin', role: 'admin', username: name, displayName: name, cardGroupTag: '' };
+  }
+
+  _cardPoolEmptyMessage(actor) {
+    if (actor?.role === 'admin') {
+      return '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试';
+    }
+    return '当前地区暂无可用支付卡库存，请联系管理员补充卡片后重试';
   }
 
   // 1. CDK 功能已禁用（当前为个人登录后直用模式）
@@ -434,8 +485,10 @@ export class RedeemService {
   }
 
   // 2. 为本次开通申请会话位（给前端插件一键推送或手动粘贴 Cookie）
-  async createRedeemSlot({ planId = '' } = {}) {
+  async createRedeemSlot({ planId = '', ownerId = 'admin', sessionId = '' } = {}) {
     const cleanPlanId = String(planId || '').trim();
+    const cleanOwnerId = String(ownerId || 'admin').trim() || 'admin';
+    const cleanSessionId = String(sessionId || '').trim();
     if (cleanPlanId) {
       const plan = this.db.getPlan(cleanPlanId);
       if (!plan || !plan.enabled) {
@@ -445,9 +498,11 @@ export class RedeemService {
         return { ok: false, error: 'PLAN_SLOT_NOT_NEEDED', message: 'ChatGPT 套餐无需申请 Google 扩展会话位' };
       }
     }
-    // 清理同套餐下旧的未提交会话位，避免重复堆积上游会话槽
+    // 仅清理当前用户同一登录会话下同套餐旧的未提交槽位，严格避免多人或多设备互删会话槽
     for (const [existingId, existingSlot] of this.slots.entries()) {
-      if (!existingSlot.submitting && (!cleanPlanId || existingSlot.planId === cleanPlanId)) {
+      const sameOwner = (existingSlot.ownerId || 'admin') === cleanOwnerId;
+      const sameSession = !cleanSessionId || !existingSlot.sessionId || existingSlot.sessionId === cleanSessionId;
+      if (!existingSlot.submitting && sameOwner && sameSession && (!cleanPlanId || existingSlot.planId === cleanPlanId)) {
         this.slots.delete(existingId);
       }
     }
@@ -458,6 +513,8 @@ export class RedeemService {
     const localSlotId = randomId('slot');
     const slotRecord = {
       id: localSlotId,
+      ownerId: cleanOwnerId,
+      sessionId: cleanSessionId,
       planId: cleanPlanId,
       upstreamSessionId: upstreamSlot.sessionId,
       upstreamSessionToken: upstreamSlot.sessionToken,
@@ -479,10 +536,13 @@ export class RedeemService {
   }
 
   // 3. 手动粘贴 Cookie 写入会话位
-  async uploadManualCookies({ slotId, email, rawCookies }) {
+  async uploadManualCookies({ slotId, ownerId = 'admin', email, rawCookies }) {
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
       return { ok: false, error: 'SLOT_EXPIRED', message: '当前授权会话已过期，请刷新页面重新开始' };
+    }
+    if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
+      return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权操作他人的授权会话，请刷新页面重新开始' };
     }
     const parsed = parseManualCookies(rawCookies);
     if (!parsed.ok) {
@@ -517,10 +577,13 @@ export class RedeemService {
   }
 
   // 4. 查询会话位是否已收到扩展推送
-  async getSlotStatus(slotId) {
+  async getSlotStatus(slotId, { ownerId = null } = {}) {
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期' };
+    }
+    if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
+      return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权查询他人的授权会话' };
     }
     if (slot.hasSession) {
       return { ok: true, hasSession: true, email: slot.email };
@@ -543,10 +606,16 @@ export class RedeemService {
   }
 
   // 5. 提交开通单（个人直用模式，无需 CDK）：支持 Gemini（新购/升级年付/升级Ultra，兼容插件/Cookie 与云端免插件直登）与 ChatGPT 订阅
-  async submitRedemption({ planId, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession }) {
+  async submitRedemption({ planId, slotId, authMode, countryCode, useExistingCard, cardLast4, gptSession, owner = null }) {
     const settings = this.db.getRawSettings();
     if (settings.maintenanceMode) {
       return { ok: false, error: 'MAINTENANCE_MODE', message: settings.maintenanceMessage || '系统维护中' };
+    }
+
+    const actor = this._resolveOwner(owner);
+    const preQuota = this.db.checkMemberQuota(actor.id);
+    if (!preQuota.ok) {
+      return { ok: false, error: preQuota.error, message: preQuota.message };
     }
 
     const cleanPlanId = String(planId || '').trim();
@@ -559,7 +628,7 @@ export class RedeemService {
     }
 
     if ((plan.serviceType || 'gemini') === 'gpt') {
-      const lockKey = `gpt:${plan.id}`;
+      const lockKey = `gpt:${actor.id}:${plan.id}`;
       if (this._submittingKeys.has(lockKey)) {
         return { ok: false, error: 'SLOT_BUSY', message: '当前套餐正在提交处理中，请勿重复点击' };
       }
@@ -569,7 +638,8 @@ export class RedeemService {
           plan,
           countryCode,
           gptSession,
-          settings
+          settings,
+          owner: actor
         });
       } finally {
         this._submittingKeys.delete(lockKey);
@@ -581,7 +651,7 @@ export class RedeemService {
       if (!settings.cloudLoginEnabled) {
         return { ok: false, error: 'CLOUD_LOGIN_DISABLED', message: '站点暂未开启云端免插件直登通道，请使用浏览器扩展授权' };
       }
-      const lockKey = `cloud:${plan.id}`;
+      const lockKey = `cloud:${actor.id}:${plan.id}`;
       if (this._submittingKeys.has(lockKey)) {
         return { ok: false, error: 'SLOT_BUSY', message: '当前云端登录请求正在提交中，请勿重复点击' };
       }
@@ -592,7 +662,8 @@ export class RedeemService {
           countryCode,
           useExistingCard,
           cardLast4,
-          settings
+          settings,
+          owner: actor
         });
       } finally {
         this._submittingKeys.delete(lockKey);
@@ -602,6 +673,9 @@ export class RedeemService {
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期，请重新授权 Google 账号' };
+    }
+    if ((slot.ownerId || 'admin') !== actor.id) {
+      return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权使用他人的授权会话，请刷新页面重新授权' };
     }
     if (slot.planId && cleanPlanId !== slot.planId) {
       return { ok: false, error: 'SLOT_PLAN_MISMATCH', message: '授权会话位与当前套餐不匹配，请返回重新进入授权步骤' };
@@ -614,7 +688,7 @@ export class RedeemService {
     try {
       // 若前端扩展刚推完，最后再同步一次会话状态确认
       if (!slot.hasSession) {
-        await this.getSlotStatus(slotId);
+        await this.getSlotStatus(slotId, { ownerId: actor.id });
       }
       if (!slot.hasSession) {
         slot.submitting = false;
@@ -669,6 +743,13 @@ export class RedeemService {
         return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
       }
 
+      // 同步段再次原子校验成员次数配额，杜绝并发超刷
+      const quotaCheck = this.db.checkMemberQuota(actor.id);
+      if (!quotaCheck.ok) {
+        slot.submitting = false;
+        return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
+      }
+
       const orderId = randomId('ord');
       const orderNo = generateOrderNo('gemini');
 
@@ -677,7 +758,8 @@ export class RedeemService {
       if (!effectiveUseExistingCard) {
         acquired = this.db.acquireCardForOrder({
           countryCode: country.code,
-          groupTag: plan.cardGroupTag || ''
+          groupTag: plan.cardGroupTag || '',
+          ownerGroupTag: actor.cardGroupTag || ''
         });
         if (acquired.error) {
           this._checkLowResourceAlerts();
@@ -685,7 +767,7 @@ export class RedeemService {
           return {
             ok: false,
             error: 'CARD_POOL_EMPTY',
-            message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
+            message: this._cardPoolEmptyMessage(actor)
           };
         }
       }
@@ -711,6 +793,9 @@ export class RedeemService {
       const order = this.db.createOrder({
         id: orderId,
         orderNo,
+        ownerId: actor.id,
+        ownerName: actor.displayName,
+        ownerRole: actor.role,
         serviceType: 'gemini',
         orderMode: effectiveOrderMode,
         useExistingCard: effectiveUseExistingCard,
@@ -739,7 +824,7 @@ export class RedeemService {
         cdkRefunded: false,
         cardDeclined: false,
         events: [
-          { at: nowIso, stage: 'INIT', detail: `个人直用建单 · 套餐 ${plan.name} · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
+          { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · 套餐 ${plan.name} · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
         ],
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -834,10 +919,11 @@ export class RedeemService {
   }
 
   // 5A. 提交 Gemini 云端免插件直登开通单（白标 WebSocket 代理中转，零暴露上游）
-  async _submitCloudLoginRedemption({ plan, countryCode, useExistingCard, cardLast4, settings }) {
+  async _submitCloudLoginRedemption({ plan, countryCode, useExistingCard, cardLast4, settings, owner = null }) {
     if (!plan || !plan.enabled) {
       return { ok: false, error: 'PLAN_UNAVAILABLE', message: '对应套餐暂不可用' };
     }
+    const actor = this._resolveOwner(owner);
 
     const effectiveOrderMode = ['new', 'upgrade_annual', 'upgrade_ultra'].includes(plan.orderMode) ? plan.orderMode : 'new';
     const planBindMode = ['pool_card', 'existing_card', 'auto'].includes(plan.cardBindMode) ? plan.cardBindMode : 'pool_card';
@@ -863,6 +949,11 @@ export class RedeemService {
       return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
     }
 
+    const quotaCheck = this.db.checkMemberQuota(actor.id);
+    if (!quotaCheck.ok) {
+      return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
+    }
+
     const orderId = randomId('ord');
     const orderNo = generateOrderNo('gemini');
 
@@ -870,14 +961,15 @@ export class RedeemService {
     if (!effectiveUseExistingCard) {
       acquired = this.db.acquireCardForOrder({
         countryCode: country.code,
-        groupTag: plan.cardGroupTag || ''
+        groupTag: plan.cardGroupTag || '',
+        ownerGroupTag: actor.cardGroupTag || ''
       });
       if (acquired.error) {
         this._checkLowResourceAlerts();
         return {
           ok: false,
           error: 'CARD_POOL_EMPTY',
-          message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
+          message: this._cardPoolEmptyMessage(actor)
         };
       }
     }
@@ -903,6 +995,9 @@ export class RedeemService {
     const order = this.db.createOrder({
       id: orderId,
       orderNo,
+      ownerId: actor.id,
+      ownerName: actor.displayName,
+      ownerRole: actor.role,
       serviceType: 'gemini',
       authMode: 'cloud_login',
       orderMode: effectiveOrderMode,
@@ -932,7 +1027,7 @@ export class RedeemService {
       cdkRefunded: false,
       cardDeclined: false,
       events: [
-        { at: nowIso, stage: 'INIT', detail: `个人直用建单 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
+        { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
       ],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -995,6 +1090,7 @@ export class RedeemService {
     this.cloudLoginRelays.set(orderNo.toUpperCase(), {
       orderId: order.id,
       orderNo,
+      ownerId: actor.id,
       watchTokenHash,
       upstreamOrderId: created.orderId,
       wsPath: created.cloudLogin.wsPath,
@@ -1030,13 +1126,14 @@ export class RedeemService {
   }
 
   // 5B. 提交 ChatGPT 开通单（对接 XY GPT 上游 /api/v1/subscribe）
-  async _submitGptRedemption({ plan, countryCode, gptSession }) {
+  async _submitGptRedemption({ plan, countryCode, gptSession, owner = null }) {
     if (!this.gptUpstream) {
       return { ok: false, error: 'GPT_UPSTREAM_NOT_READY', message: 'GPT 上游服务未初始化' };
     }
     if (!plan || !plan.enabled) {
       return { ok: false, error: 'PLAN_UNAVAILABLE', message: '对应套餐暂不可用' };
     }
+    const actor = this._resolveOwner(owner);
 
     const parsed = parseGptSessionInput(gptSession);
     if (parsed.error) {
@@ -1071,19 +1168,25 @@ export class RedeemService {
     const effectiveCountryName = country ? `${country.flag || ''} ${country.name}`.trim() : resolvedCode;
     const currency = String(plan.defaultCurrency || country?.currency || 'PHP').trim().toUpperCase();
 
+    const quotaCheck = this.db.checkMemberQuota(actor.id);
+    if (!quotaCheck.ok) {
+      return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
+    }
+
     const orderId = randomId('ord');
     const orderNo = generateOrderNo('gpt');
 
     const acquired = this.db.acquireCardForOrder({
       countryCode: effectiveCountryCode,
-      groupTag: plan.cardGroupTag || ''
+      groupTag: plan.cardGroupTag || '',
+      ownerGroupTag: actor.cardGroupTag || ''
     });
     if (acquired.error) {
       this._checkLowResourceAlerts();
       return {
         ok: false,
         error: 'CARD_POOL_EMPTY',
-        message: '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试'
+        message: this._cardPoolEmptyMessage(actor)
       };
     }
 
@@ -1092,6 +1195,9 @@ export class RedeemService {
     const order = this.db.createOrder({
       id: orderId,
       orderNo,
+      ownerId: actor.id,
+      ownerName: actor.displayName,
+      ownerRole: actor.role,
       serviceType: 'gpt',
       orderMode: 'new',
       useExistingCard: false,
@@ -1121,7 +1227,7 @@ export class RedeemService {
       cdkRefunded: false,
       cardDeclined: false,
       events: [
-        { at: nowIso, stage: 'INIT', detail: `个人直用建单 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
+        { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
       ],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1645,6 +1751,7 @@ export class RedeemService {
     return {
       id: order.id,
       orderNo: order.orderNo,
+      ownerName: order.ownerName || '',
       serviceType: order.serviceType || 'gemini',
       authMode: order.authMode || 'extension',
       orderMode: order.orderMode || 'new',

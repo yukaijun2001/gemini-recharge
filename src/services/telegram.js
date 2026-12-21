@@ -179,6 +179,7 @@ export class TelegramNotifier {
       `账号：<code>${escapeHtml(order.email || '待确认')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}`
     ];
+    if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
     return this.notify('orderCreated', lines);
   }
@@ -192,6 +193,7 @@ export class TelegramNotifier {
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}`
     ];
+    if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
     return this.notify('orderSuccess', lines);
   }
@@ -206,6 +208,7 @@ export class TelegramNotifier {
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>${last4}${order.cardDeclined ? ' ⚠️ <b>已标记拒付停用</b>' : ''}`,
       `原因：${escapeHtml(order.errorMessage || order.errorCode || '未知错误')}`
     ];
+    if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) {
       lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>（${order.cdkRefunded ? '已退回' : '未退回'}）`);
     }
@@ -221,6 +224,7 @@ export class TelegramNotifier {
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>`,
       '请尽快登录管理后台「开通订单」点击【人工 3DS 验证】完成发卡行验证并继续订阅付款。'
     ];
+    if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
     return this.notify('orderThreeDs', lines);
   }
@@ -236,6 +240,7 @@ export class TelegramNotifier {
       `卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>`,
       `该账号仅允许在锁定地区 <b>${escapeHtml(locked)}</b> 提交订阅付款，请登录管理后台「开通订单」点击【锁区审批】选择继续执行或取消订单。`
     ];
+    if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);
     return this.notify('orderRegionLock', lines);
   }

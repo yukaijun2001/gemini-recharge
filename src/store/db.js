@@ -389,6 +389,7 @@ function defaultState() {
   return {
     version: 1,
     admin: null,
+    users: [],
     adminSessions: [],
     pending2fa: [],
     settings: {
@@ -461,6 +462,7 @@ export class PortalDb {
     this.dbFile = path.join(this.dataDir, 'portal-db.json');
     this.masterKey = resolveMasterKey(this.dataDir);
     this.bootstrapAdminInfo = null;
+    this._saveSeq = 0;
     this.state = this._load();
     this._ensureBootstrap();
   }
@@ -475,6 +477,7 @@ export class PortalDb {
       return {
         ...base,
         ...parsed,
+        users: Array.isArray(parsed.users) ? parsed.users : [],
         settings: {
           ...base.settings,
           ...(parsed.settings || {}),
@@ -487,7 +490,8 @@ export class PortalDb {
   }
 
   save() {
-    const tmp = `${this.dbFile}.${process.pid}.${Date.now()}.tmp`;
+    this._saveSeq = (this._saveSeq || 0) + 1;
+    const tmp = `${this.dbFile}.${process.pid}.${Date.now()}.${this._saveSeq}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.dbFile);
   }
@@ -565,6 +569,52 @@ export class PortalDb {
       if (c.status === 'exhausted' || (c.status === 'active' && Number(c.usedCount || 0) >= 1)) {
         c.status = 'disabled';
         c.updatedAt = ts;
+        changed = true;
+      }
+    }
+    if (!Array.isArray(this.state.users)) {
+      this.state.users = [];
+      changed = true;
+    }
+    // 兼容旧库：补齐历史会话与历史订单的归属字段（默认归属超级管理员）
+    const adminName = this.state.admin?.username || 'admin';
+    for (const s of this.state.adminSessions || []) {
+      if (!s.role) {
+        s.role = 'admin';
+        changed = true;
+      }
+      if (!s.userId) {
+        s.userId = 'admin';
+        changed = true;
+      }
+    }
+    for (const o of this.state.orders || []) {
+      if (!o.ownerId) {
+        o.ownerId = 'admin';
+        o.ownerName = o.ownerName || adminName;
+        o.ownerRole = 'admin';
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  /**
+   * 启动巡检：按实际进行中订单校正卡片 inUseCount，防止异常重启导致健康卡片长期被占用锁死
+   */
+  reconcileCardInUseCounts() {
+    const activeCounts = new Map();
+    for (const o of this.state.orders || []) {
+      if ((o.status === 'SUBMITTING' || o.status === 'RUNNING') && o.cardId) {
+        activeCounts.set(o.cardId, (activeCounts.get(o.cardId) || 0) + 1);
+      }
+    }
+    let changed = false;
+    for (const c of this.state.cards || []) {
+      const expected = activeCounts.get(c.id) || 0;
+      if (Number(c.inUseCount || 0) !== expected) {
+        c.inUseCount = expected;
+        c.updatedAt = nowIso();
         changed = true;
       }
     }
@@ -1054,15 +1104,95 @@ export class PortalDb {
     const a = this.state.admin;
     if (!a) return null;
     const now = Date.now();
-    const activeSessions = (this.state.adminSessions || []).filter((s) => s.expiresAt > now).length;
+    const liveSessions = (this.state.adminSessions || []).filter((s) => s.expiresAt > now);
+    const activeSessions = liveSessions.filter((s) => (s.role || 'admin') === 'admin').length;
+    const activeMemberSessions = liveSessions.filter((s) => s.role === 'member').length;
     return {
+      id: 'admin',
+      userId: 'admin',
+      role: 'admin',
+      isAdmin: true,
       username: a.username,
+      displayName: a.username,
       totpEnabled: Boolean(a.totpEnabled),
       backupCodesRemaining: Array.isArray(a.backupCodeHashes) ? a.backupCodeHashes.length : 0,
       activeSessions,
+      activeMemberSessions,
+      quotaTotal: 0,
+      quotaDaily: 0,
+      cardGroupTag: '',
       sessionTtlHours: Math.round(resolveAdminSessionTtlMs(this.state.settings.adminSessionTtlHours) / (60 * 60 * 1000)),
       updatedAt: a.updatedAt
     };
+  }
+
+  _maskAccessCodeHint(raw) {
+    const s = String(raw || '');
+    if (s.length <= 4) return '••••';
+    return `••••${s.slice(-4)}`;
+  }
+
+  _findPasswordCollision(rawPassword, { ignoreAdmin = false, ignoreUserId = null } = {}) {
+    const candidate = String(rawPassword || '');
+    if (!candidate) return null;
+    if (!ignoreAdmin && this.state.admin?.passwordHash && verifyPassword(candidate, this.state.admin.passwordHash)) {
+      return { role: 'admin', id: 'admin', name: this.state.admin.username || 'admin' };
+    }
+    for (const u of this.state.users || []) {
+      if (ignoreUserId && u.id === ignoreUserId) continue;
+      if (u.passwordHash && verifyPassword(candidate, u.passwordHash)) {
+        return { role: 'member', id: u.id, name: u.name };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 统一免账号密码/访问码登录：
+   * - 匹配超级管理员密码 -> 进入管理员身份（若开启 2FA 则进入二次验证）
+   * - 匹配成员独立访问码 -> 进入隔离成员身份（仅可访问前台工作台）
+   */
+  authenticatePassword(rawPassword) {
+    const a = this.state.admin;
+    if (!a) return { ok: false, error: 'SETUP_REQUIRED' };
+    const candidate = String(rawPassword || '');
+    if (!candidate) return { ok: false, error: 'INVALID_CREDENTIALS' };
+
+    if (verifyPassword(candidate, a.passwordHash)) {
+      if (a.totpEnabled) {
+        this._pruneSessions();
+        const tempToken = randomToken(24);
+        this.state.pending2fa.push({
+          tokenHash: sha256Hex(tempToken),
+          username: a.username,
+          expiresAt: Date.now() + 5 * 60 * 1000
+        });
+        this.save();
+        return { ok: true, role: 'admin', userId: 'admin', require2fa: true, tempToken };
+      }
+      return { ok: true, role: 'admin', userId: 'admin', require2fa: false, user: this.getAdminProfile() };
+    }
+
+    for (const u of this.state.users || []) {
+      if (!u.passwordHash) continue;
+      if (verifyPassword(candidate, u.passwordHash)) {
+        if (u.enabled === false) {
+          return { ok: false, error: 'MEMBER_DISABLED', message: '该访问码已被管理员停用' };
+        }
+        u.lastLoginAt = nowIso();
+        u.updatedAt = u.lastLoginAt;
+        this.save();
+        return {
+          ok: true,
+          role: 'member',
+          userId: u.id,
+          require2fa: false,
+          user: this.getMemberProfile(u.id)
+        };
+      }
+    }
+
+    return { ok: false, error: 'INVALID_CREDENTIALS' };
   }
 
   authenticateAdminPassword(passwordOrUsername, maybePassword) {
@@ -1119,14 +1249,25 @@ export class PortalDb {
   }
 
   createAdminSession({ ip = '', ua = '' } = {}) {
+    return this.createSession({ userId: 'admin', role: 'admin', ip, ua });
+  }
+
+  createSession({ userId = 'admin', role = 'admin', ip = '', ua = '' } = {}) {
     if (!this.state.admin) throw new Error('SETUP_REQUIRED');
+    const isMember = role === 'member';
+    const member = isMember ? this.getMember(userId) : null;
+    if (isMember && (!member || member.enabled === false)) {
+      throw new Error('MEMBER_UNAVAILABLE');
+    }
     this._pruneSessions();
     const token = randomToken(32);
     const ttlMs = resolveAdminSessionTtlMs(this.state.settings.adminSessionTtlHours);
     const expiresAt = Date.now() + ttlMs;
     this.state.adminSessions.push({
       tokenHash: sha256Hex(token),
-      username: this.state.admin.username,
+      userId: isMember ? member.id : 'admin',
+      role: isMember ? 'member' : 'admin',
+      username: isMember ? member.name : this.state.admin.username,
       ip,
       ua: String(ua || '').slice(0, 200),
       createdAt: nowIso(),
@@ -1136,11 +1277,26 @@ export class PortalDb {
     return { token, expiresAt, ttlSec: Math.floor(ttlMs / 1000) };
   }
 
-  verifyAdminSession(token) {
+  verifySession(token) {
     if (!token || !this.state.admin) return null;
     const hash = sha256Hex(token);
     const s = this.state.adminSessions.find((item) => item.tokenHash === hash && item.expiresAt > Date.now());
-    return s ? this.getAdminProfile() : null;
+    if (!s) return null;
+    if ((s.role || 'admin') === 'admin') {
+      return this.getAdminProfile();
+    }
+    const member = this.getMember(s.userId);
+    if (!member || member.enabled === false) return null;
+    return this.getMemberProfile(member.id);
+  }
+
+  verifyAdminSession(token) {
+    const user = this.verifySession(token);
+    return user && user.role === 'admin' ? user : null;
+  }
+
+  revokeSession(token) {
+    return this.revokeAdminSession(token);
   }
 
   revokeAdminSession(token) {
@@ -1150,12 +1306,26 @@ export class PortalDb {
     this.save();
   }
 
-  revokeAllAdminSessions({ exceptToken = null } = {}) {
+  revokeUserSessions(userId) {
+    const targetId = String(userId || '').trim();
+    if (!targetId) return { revokedCount: 0 };
+    const before = this.state.adminSessions.length;
+    this.state.adminSessions = this.state.adminSessions.filter((item) => (item.userId || 'admin') !== targetId);
+    const revokedCount = Math.max(0, before - this.state.adminSessions.length);
+    if (revokedCount > 0) this.save();
+    return { revokedCount };
+  }
+
+  revokeAllAdminSessions({ exceptToken = null, includeMembers = false } = {}) {
     const keepHash = exceptToken ? sha256Hex(exceptToken) : null;
     const before = this.state.adminSessions.length;
-    this.state.adminSessions = keepHash
-      ? this.state.adminSessions.filter((item) => item.tokenHash === keepHash && item.expiresAt > Date.now())
-      : [];
+    const now = Date.now();
+    this.state.adminSessions = this.state.adminSessions.filter((item) => {
+      if (item.expiresAt <= now) return false;
+      if (keepHash && item.tokenHash === keepHash) return true;
+      if (!includeMembers && item.role === 'member') return true;
+      return false;
+    });
     this.state.pending2fa = [];
     this.save();
     return { revokedCount: Math.max(0, before - this.state.adminSessions.length) };
@@ -1163,7 +1333,7 @@ export class PortalDb {
 
   _pruneSessions() {
     const now = Date.now();
-    this.state.adminSessions = this.state.adminSessions.filter((s) => s.expiresAt > now).slice(-50);
+    this.state.adminSessions = this.state.adminSessions.filter((s) => s.expiresAt > now).slice(-500);
     this.state.pending2fa = this.state.pending2fa.filter((p) => p.expiresAt > now).slice(-20);
   }
 
@@ -1176,16 +1346,235 @@ export class PortalDb {
     if (String(newPassword || '').length < 8) {
       return { error: 'PASSWORD_TOO_SHORT' };
     }
+    if (this._findPasswordCollision(newPassword, { ignoreAdmin: true })) {
+      return { error: 'PASSWORD_CONFLICT', message: '新密码与现有成员的独立访问码冲突，请换一个密码' };
+    }
     if (typeof newUsername === 'string' && newUsername.trim().length >= 3) {
       a.username = newUsername.trim();
     }
     a.passwordHash = hashPassword(newPassword);
     a.updatedAt = nowIso();
-    // 改密后立即强制清空全部已登录会话与待验证 2FA 会话，防止旧 Cookie 继续访问
-    this.state.adminSessions = [];
+    // 改密后立即强制清空超级管理员会话与待验证 2FA 会话（不影响已启用的普通成员会话）
+    this.state.adminSessions = this.state.adminSessions.filter((s) => s.role === 'member' && s.expiresAt > Date.now());
     this.state.pending2fa = [];
     this.save();
     return { ok: true, reloginRequired: true, profile: this.getAdminProfile() };
+  }
+
+  // ---------------- Members & Multi-User Quota Isolation ----------------
+  getExclusiveCardGroupTags() {
+    const set = new Set();
+    for (const u of this.state.users || []) {
+      const tag = String(u.cardGroupTag || '').trim();
+      if (tag) set.add(tag);
+    }
+    return set;
+  }
+
+  getUserUsageStats(userId) {
+    const target = String(userId || 'admin');
+    const todayPrefix = nowIso().slice(0, 10);
+    let ordersTotal = 0;
+    let successTotal = 0;
+    let failedTotal = 0;
+    let cancelledTotal = 0;
+    let activeNow = 0;
+    let successToday = 0;
+    let activeToday = 0;
+    for (const o of this.state.orders || []) {
+      if ((o.ownerId || 'admin') !== target) continue;
+      ordersTotal += 1;
+      const isToday = (o.createdAt || '').startsWith(todayPrefix);
+      if (o.status === 'SUCCESS') {
+        successTotal += 1;
+        if (isToday) successToday += 1;
+      } else if (o.status === 'SUBMITTING' || o.status === 'RUNNING' || o.status === 'PENDING') {
+        activeNow += 1;
+        if (isToday) activeToday += 1;
+      } else if (o.status === 'FAILED') {
+        failedTotal += 1;
+      } else if (o.status === 'CANCELLED') {
+        cancelledTotal += 1;
+      }
+    }
+    return {
+      ordersTotal,
+      successTotal,
+      failedTotal,
+      cancelledTotal,
+      activeNow,
+      consumedTotal: successTotal + activeNow,
+      successToday,
+      activeToday,
+      consumedToday: successToday + activeToday
+    };
+  }
+
+  getMember(id) {
+    return (this.state.users || []).find((u) => u.id === id) || null;
+  }
+
+  getMemberProfile(id) {
+    const u = this.getMember(id);
+    if (!u) return null;
+    const usage = this.getUserUsageStats(u.id);
+    const now = Date.now();
+    const activeSessions = (this.state.adminSessions || []).filter(
+      (s) => s.role === 'member' && s.userId === u.id && s.expiresAt > now
+    ).length;
+    const quotaTotal = Math.max(0, Number(u.quotaTotal || 0));
+    const quotaDaily = Math.max(0, Number(u.quotaDaily || 0));
+    const cardGroupTag = String(u.cardGroupTag || '').trim();
+    const exclusiveCardsAvailable = cardGroupTag
+      ? (this.state.cards || []).filter((c) => c.status === 'active' && Number(c.usedCount || 0) < 1 && c.groupTag === cardGroupTag).length
+      : null;
+    return {
+      id: u.id,
+      userId: u.id,
+      role: 'member',
+      isAdmin: false,
+      name: u.name,
+      username: u.name,
+      displayName: u.name,
+      accessCodeHint: u.accessCodeHint || '••••',
+      enabled: u.enabled !== false,
+      quotaTotal,
+      quotaDaily,
+      remainingTotal: quotaTotal > 0 ? Math.max(0, quotaTotal - usage.consumedTotal) : null,
+      remainingDaily: quotaDaily > 0 ? Math.max(0, quotaDaily - usage.consumedToday) : null,
+      cardGroupTag,
+      exclusiveCardsAvailable,
+      note: u.note || '',
+      activeSessions,
+      usage,
+      lastLoginAt: u.lastLoginAt || null,
+      createdAt: u.createdAt,
+      updatedAt: u.updatedAt
+    };
+  }
+
+  listMembers() {
+    return (this.state.users || [])
+      .map((u) => this.getMemberProfile(u.id))
+      .filter(Boolean)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  createMember({ name, password, quotaTotal = 0, quotaDaily = 0, cardGroupTag = '', note = '', enabled = true } = {}) {
+    const cleanName = String(name || '').trim().slice(0, 40);
+    if (!cleanName) return { error: 'MEMBER_NAME_REQUIRED', message: '请填写成员备注名称' };
+    const rawPass = String(password || '').trim();
+    if (rawPass.length < 6 || rawPass.length > 128) {
+      return { error: 'PASSWORD_TOO_SHORT', message: '成员独立访问码/密码长度需为 6-128 位' };
+    }
+    if (this._findPasswordCollision(rawPass)) {
+      return { error: 'PASSWORD_CONFLICT', message: '该访问码与管理员或其他成员重复，请换一个独立访问码' };
+    }
+    const ts = nowIso();
+    const record = {
+      id: randomId('usr'),
+      name: cleanName,
+      passwordHash: hashPassword(rawPass),
+      accessCodeHint: this._maskAccessCodeHint(rawPass),
+      role: 'member',
+      enabled: enabled !== false,
+      quotaTotal: Math.max(0, Math.min(100000, Math.floor(Number(quotaTotal) || 0))),
+      quotaDaily: Math.max(0, Math.min(10000, Math.floor(Number(quotaDaily) || 0))),
+      cardGroupTag: String(cardGroupTag || '').trim().slice(0, 40),
+      note: String(note || '').trim().slice(0, 200),
+      lastLoginAt: null,
+      createdAt: ts,
+      updatedAt: ts
+    };
+    this.state.users.push(record);
+    this.save();
+    return { ok: true, user: this.getMemberProfile(record.id) };
+  }
+
+  updateMember(id, patch = {}) {
+    const u = this.getMember(id);
+    if (!u) return { error: 'MEMBER_NOT_FOUND', message: '成员不存在' };
+    if (typeof patch.name === 'string') {
+      const cleanName = patch.name.trim().slice(0, 40);
+      if (!cleanName) return { error: 'MEMBER_NAME_REQUIRED', message: '成员备注名称不能为空' };
+      u.name = cleanName;
+    }
+    if (patch.quotaTotal !== undefined) {
+      u.quotaTotal = Math.max(0, Math.min(100000, Math.floor(Number(patch.quotaTotal) || 0)));
+    }
+    if (patch.quotaDaily !== undefined) {
+      u.quotaDaily = Math.max(0, Math.min(10000, Math.floor(Number(patch.quotaDaily) || 0)));
+    }
+    if (typeof patch.cardGroupTag === 'string') {
+      u.cardGroupTag = patch.cardGroupTag.trim().slice(0, 40);
+    }
+    if (typeof patch.note === 'string') {
+      u.note = patch.note.trim().slice(0, 200);
+    }
+    if (typeof patch.enabled === 'boolean') {
+      u.enabled = patch.enabled;
+      if (!u.enabled) {
+        this.state.adminSessions = this.state.adminSessions.filter((s) => s.userId !== u.id);
+      }
+    }
+    u.updatedAt = nowIso();
+    this.save();
+    return { ok: true, user: this.getMemberProfile(u.id) };
+  }
+
+  resetMemberPassword(id, newPassword) {
+    const u = this.getMember(id);
+    if (!u) return { error: 'MEMBER_NOT_FOUND', message: '成员不存在' };
+    const rawPass = String(newPassword || '').trim();
+    if (rawPass.length < 6 || rawPass.length > 128) {
+      return { error: 'PASSWORD_TOO_SHORT', message: '新访问码/密码长度需为 6-128 位' };
+    }
+    if (this._findPasswordCollision(rawPass, { ignoreUserId: u.id })) {
+      return { error: 'PASSWORD_CONFLICT', message: '该访问码与管理员或其他成员重复，请换一个独立访问码' };
+    }
+    u.passwordHash = hashPassword(rawPass);
+    u.accessCodeHint = this._maskAccessCodeHint(rawPass);
+    u.updatedAt = nowIso();
+    // 重置访问码后立即撤销该成员旧会话
+    this.state.adminSessions = this.state.adminSessions.filter((s) => s.userId !== u.id);
+    this.save();
+    return { ok: true, user: this.getMemberProfile(u.id) };
+  }
+
+  deleteMember(id) {
+    const idx = (this.state.users || []).findIndex((u) => u.id === id);
+    if (idx < 0) return { error: 'MEMBER_NOT_FOUND', message: '成员不存在' };
+    this.state.users.splice(idx, 1);
+    this.state.adminSessions = this.state.adminSessions.filter((s) => s.userId !== id);
+    this.save();
+    return { ok: true };
+  }
+
+  checkMemberQuota(userId) {
+    const target = String(userId || 'admin');
+    if (target === 'admin') return { ok: true, unlimited: true };
+    const u = this.getMember(target);
+    if (!u || u.enabled === false) {
+      return { ok: false, error: 'MEMBER_DISABLED', message: '当前访问码已被管理员停用，无法继续开通' };
+    }
+    const usage = this.getUserUsageStats(u.id);
+    const quotaTotal = Math.max(0, Number(u.quotaTotal || 0));
+    const quotaDaily = Math.max(0, Number(u.quotaDaily || 0));
+    if (quotaTotal > 0 && usage.consumedTotal >= quotaTotal) {
+      return {
+        ok: false,
+        error: 'QUOTA_TOTAL_EXCEEDED',
+        message: `您的累计开通次数配额已用完（已用/进行中 ${usage.consumedTotal} / 上限 ${quotaTotal} 次），请联系管理员增加配额`
+      };
+    }
+    if (quotaDaily > 0 && usage.consumedToday >= quotaDaily) {
+      return {
+        ok: false,
+        error: 'QUOTA_DAILY_EXCEEDED',
+        message: `您今日开通次数配额已用完（今日已用/进行中 ${usage.consumedToday} / 每日上限 ${quotaDaily} 次），请明日再试或联系管理员调整`
+      };
+    }
+    return { ok: true, user: u, usage };
   }
 
   beginTotpSetup() {
@@ -1595,16 +1984,24 @@ export class PortalDb {
   /**
    * 原子挑选并占用一张可用卡，生成完整上游 card payload（缺少账单字段时按目标国家自动生成）
    */
-  acquireCardForOrder({ countryCode, groupTag = '' }) {
+  acquireCardForOrder({ countryCode, groupTag = '', ownerGroupTag = '' }) {
     const now = Date.now();
     const targetCountry = String(countryCode || 'JP').toUpperCase();
     const wantedGroup = String(groupTag || '').trim();
+    const ownerGroup = String(ownerGroupTag || '').trim();
+    const exclusiveGroups = ownerGroup ? null : this.getExclusiveCardGroupTags();
 
     const eligible = this.state.cards.filter((c) => {
       if (c.status !== 'active') return false;
       const usedTotal = Number(c.usedCount || 0) + Number(c.inUseCount || 0);
       if (usedTotal >= 1) return false;
-      if (wantedGroup && c.groupTag !== wantedGroup) return false;
+      if (ownerGroup) {
+        if (c.groupTag !== ownerGroup) return false;
+      } else if (wantedGroup) {
+        if (c.groupTag !== wantedGroup) return false;
+      } else if (exclusiveGroups && exclusiveGroups.size && c.groupTag && exclusiveGroups.has(c.groupTag)) {
+        return false;
+      }
       if (c.country !== 'ANY' && c.country !== targetCountry) return false;
       if (c.cooldownSec > 0 && c.lastUsedAt) {
         const elapsed = (now - new Date(c.lastUsedAt).getTime()) / 1000;
@@ -1869,14 +2266,16 @@ export class PortalDb {
     return order;
   }
 
-  listOrders({ status = '', country = '', q = '', limit = 200 } = {}) {
+  listOrders({ status = '', country = '', ownerId = '', q = '', limit = 200 } = {}) {
     const needle = String(q || '').trim().toLowerCase();
+    const targetOwner = String(ownerId || '').trim();
     return this.state.orders
       .filter((o) => {
         if (status && o.status !== status) return false;
         if (country && o.countryCode !== country.toUpperCase()) return false;
+        if (targetOwner && (o.ownerId || 'admin') !== targetOwner) return false;
         if (needle) {
-          const hay = `${o.orderNo} ${o.cdkCode} ${o.email || ''} ${o.planName} ${o.upstreamOrderId || ''} ${o.cardMasked || ''} ${o.boundCardLast4 || ''} ${o.serviceType || 'gemini'} ${o.orderMode || 'new'}`.toLowerCase();
+          const hay = `${o.orderNo} ${o.cdkCode} ${o.ownerName || ''} ${o.ownerId || ''} ${o.email || ''} ${o.planName} ${o.upstreamOrderId || ''} ${o.cardMasked || ''} ${o.boundCardLast4 || ''} ${o.serviceType || 'gemini'} ${o.orderMode || 'new'}`.toLowerCase();
           if (!hay.includes(needle)) return false;
         }
         return true;
@@ -1925,6 +2324,12 @@ export class PortalDb {
     const cardStats = this.getCardStats();
     const activeCountries = this.state.countries.filter((c) => c.enabled).length;
     const activePlans = this.state.plans.filter((p) => p.enabled).length;
+    const now = Date.now();
+    const liveSessions = (this.state.adminSessions || []).filter((s) => s.expiresAt > now);
+    const membersTotal = (this.state.users || []).length;
+    const membersEnabled = (this.state.users || []).filter((u) => u.enabled !== false).length;
+    const activeAdminSessions = liveSessions.filter((s) => (s.role || 'admin') === 'admin').length;
+    const activeMemberSessions = liveSessions.filter((s) => s.role === 'member').length;
     return {
       ordersTotal,
       ordersToday,
@@ -1939,7 +2344,11 @@ export class PortalDb {
       cdksUsed,
       cardStats,
       activeCountries,
-      activePlans
+      activePlans,
+      membersTotal,
+      membersEnabled,
+      activeAdminSessions,
+      activeMemberSessions
     };
   }
 }

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+
 export const COOKIE_NAME = 'cdk_admin_sid';
 
 export function parseCookies(header) {
@@ -30,21 +32,35 @@ export function clearAdminCookie(res) {
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
-export function getAdminSessionFromRequest(req, db) {
+export function getSessionFromRequest(req, db) {
   const cookieHeader = typeof req?.get === 'function'
     ? req.get('cookie')
     : (req?.headers?.cookie || '');
   const cookies = parseCookies(cookieHeader);
   const token = cookies[COOKIE_NAME];
   if (!token) return null;
-  const admin = db.verifyAdminSession(token);
-  if (!admin) return null;
-  return { admin, token };
+  const user = typeof db.verifySession === 'function'
+    ? db.verifySession(token)
+    : db.verifyAdminSession(token);
+  if (!user) return null;
+  const sessionId = crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 16);
+  return {
+    user,
+    admin: user.role === 'admin' ? user : null,
+    token,
+    sessionId
+  };
 }
 
-export function createRequireAdmin(db) {
-  return function requireAdmin(req, res, next) {
-    const session = getAdminSessionFromRequest(req, db);
+export function getAdminSessionFromRequest(req, db) {
+  const session = getSessionFromRequest(req, db);
+  if (!session || session.user?.role !== 'admin') return null;
+  return session;
+}
+
+export function createRequireAuth(db) {
+  return function requireAuth(req, res, next) {
+    const session = getSessionFromRequest(req, db);
     if (!session) {
       return res.status(401).json({
         ok: false,
@@ -52,6 +68,35 @@ export function createRequireAdmin(db) {
         message: '请先登录后再继续使用'
       });
     }
+    req.user = session.user;
+    req.authToken = session.token;
+    req.sessionId = session.sessionId;
+    req.admin = session.admin;
+    req.adminToken = session.admin ? session.token : null;
+    return next();
+  };
+}
+
+export function createRequireAdmin(db) {
+  return function requireAdmin(req, res, next) {
+    const session = getSessionFromRequest(req, db);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        error: 'ADMIN_AUTH_REQUIRED',
+        message: '请先登录后再继续使用'
+      });
+    }
+    if (session.user?.role !== 'admin') {
+      return res.status(403).json({
+        ok: false,
+        error: 'ADMIN_ROLE_REQUIRED',
+        message: '仅超级管理员可访问后台管理功能'
+      });
+    }
+    req.user = session.user;
+    req.authToken = session.token;
+    req.sessionId = session.sessionId;
     req.admin = session.admin;
     req.adminToken = session.token;
     return next();

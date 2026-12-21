@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   config: null,
+  user: null,
   allPlans: [],
   countries: [],
   selectedPlan: null,
@@ -123,7 +124,9 @@ async function detectExtension() {
     $('ext-card-title').textContent = '请安装并使用浏览器插件推送登录态';
     $('ext-card-desc').textContent = state.config?.settings?.extensionOnlyAuth === false
       ? '请先下载安装配套插件，登录目标 Google 账号后打开浏览器右上角扩展点击「推送选中账号」；或切换右侧「手动粘贴 Cookie」导入。'
-      : '请先点击右上角「下载插件」安装本站适配版插件并刷新页面；若已安装上游原版插件但仍提示未检测到，请在「管理后台 → 环境与 2FA」上传该 .zip 后从本站重新下载并加载。';
+      : (state.user?.role === 'admin'
+        ? '请先点击右上角「下载插件」安装本站适配版插件并刷新页面；若已安装上游原版插件但仍提示未检测到，请在「管理后台 → 环境与 2FA」上传该 .zip 后从本站重新下载并加载。'
+        : '请先点击右上角「下载插件」安装本站适配版浏览器插件并刷新页面，登录 Google 账号后点开扩展点击「推送选中账号」。');
   }
 }
 
@@ -296,7 +299,9 @@ function renderOrderCard(order) {
           ${is3dsFailed ? `
             <div class="three-ds-support-actions">
               <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
-              <a class="btn btn-primary btn-sm" href="/admin">前往管理后台处理</a>
+              ${state.user?.role === 'admin'
+                ? '<a class="btn btn-primary btn-sm" href="/admin">前往管理后台处理</a>'
+                : '<span class="muted">请复制上方订单号联系管理员协助验证</span>'}
             </div>
           ` : ''}
         </div>
@@ -318,6 +323,73 @@ function renderOrderCard(order) {
 }
 
 // ---------- Flow Actions ----------
+function renderCurrentUserUi(user) {
+  state.user = user || null;
+  const isAdmin = Boolean(user && (user.role === 'admin' || user.isAdmin));
+  document.querySelectorAll('[data-admin-only]').forEach((el) => {
+    el.classList.toggle('hidden', !isAdmin);
+  });
+  document.querySelectorAll('[data-member-only]').forEach((el) => {
+    el.classList.toggle('hidden', isAdmin);
+  });
+  if (!user) return;
+
+  const nameEl = $('portal-user-name');
+  const roleEl = $('portal-user-role');
+  const badgeEl = $('portal-user-badge');
+  const quotaBox = $('portal-quota-box');
+  const quotaPill = $('portal-quota-pill');
+
+  if (nameEl) nameEl.textContent = user.displayName || user.username || user.name || 'user';
+  if (roleEl) {
+    roleEl.textContent = isAdmin ? '管理员' : '成员直用';
+    roleEl.className = isAdmin ? 'pill pill-ok' : 'pill pill-info';
+  }
+  badgeEl?.classList.remove('hidden');
+
+  if (isAdmin) {
+    quotaBox?.classList.add('hidden');
+    if (quotaPill) {
+      quotaPill.textContent = '管理员不限次';
+      quotaPill.className = 'pill pill-ok';
+      quotaPill.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const parts = [];
+  if (Number(user.quotaTotal || 0) > 0) {
+    const used = Number(user.usage?.consumedTotal || 0);
+    const rem = Math.max(0, Number(user.remainingTotal ?? (user.quotaTotal - used)));
+    parts.push(`剩余累计 ${rem}/${user.quotaTotal} 次`);
+  } else {
+    parts.push(`累计已用 ${Number(user.usage?.successTotal || 0)} 次（不限）`);
+  }
+  if (Number(user.quotaDaily || 0) > 0) {
+    const remDaily = Math.max(0, Number(user.remainingDaily ?? (user.quotaDaily - Number(user.usage?.consumedToday || 0))));
+    parts.push(`今日剩 ${remDaily}/${user.quotaDaily} 次`);
+  }
+  const summary = parts.join(' · ');
+  if (quotaBox) {
+    quotaBox.textContent = summary;
+    quotaBox.classList.remove('hidden');
+  }
+  if (quotaPill) {
+    quotaPill.textContent = summary;
+    const exhausted = (Number(user.quotaTotal || 0) > 0 && Number(user.remainingTotal || 0) <= 0)
+      || (Number(user.quotaDaily || 0) > 0 && Number(user.remainingDaily || 0) <= 0);
+    quotaPill.className = exhausted ? 'pill pill-bad' : 'pill pill-info';
+    quotaPill.classList.remove('hidden');
+  }
+}
+
+async function refreshUserQuotaQuietly() {
+  try {
+    const res = await api('/api/admin/auth/me');
+    if (res.user) renderCurrentUserUi(res.user);
+  } catch { /* ignore */ }
+}
+
 async function loadPublicConfig() {
   try {
     const data = await api('/api/public/config');
@@ -330,10 +402,7 @@ async function loadPublicConfig() {
     $('site-subtitle').textContent = s.siteSubtitle || '';
     $('footer-copy').textContent = `${s.siteName || 'Google AI 个人订阅开通台'} · 个人直用自动开通工作台`;
 
-    if (data.admin?.username) {
-      $('portal-user-name').textContent = data.admin.username;
-      $('portal-user-badge')?.classList.remove('hidden');
-    }
+    renderCurrentUserUi(data.user || data.admin || null);
 
     if (s.announcement) {
       $('announcement-text').textContent = s.announcement;
@@ -1166,6 +1235,7 @@ function showLiveOrder(order) {
   state.activeOrder = order;
   setStep(3);
   $('live-order-box').innerHTML = renderOrderCard(order);
+  refreshUserQuotaQuietly();
   if (['PENDING', 'SUBMITTING', 'RUNNING'].includes(order.status)) {
     startOrderPolling(order.orderNo);
   } else {
@@ -1186,6 +1256,7 @@ function startOrderPolling(orderNo) {
       $('live-order-box').innerHTML = renderOrderCard(res.order);
       if (['SUCCESS', 'FAILED', 'CANCELLED'].includes(res.order.status)) {
         stopOrderPolling();
+        refreshUserQuotaQuietly();
         toast(res.order.status === 'SUCCESS' ? '恭喜，订阅已成功激活！' : '订单执行结束，请查看状态详情', res.order.status === 'SUCCESS' ? 'ok' : 'bad');
       }
     } catch { /* ignore transient */ }

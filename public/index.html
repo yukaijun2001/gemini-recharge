@@ -18,7 +18,7 @@
       <span class="lb-brand-title" id="mobile-site-name">Google AI 个人开通台</span>
     </a>
     <div class="lb-mobile-actions">
-      <a class="lb-pill-btn" href="/admin">后台</a>
+      <a class="lb-pill-btn hidden" href="/admin" data-admin-only>后台</a>
       <button class="lb-icon-btn" id="mobile-theme-toggle" data-theme-toggle type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
       <button class="lb-icon-btn" data-drawer-toggle type="button" aria-label="打开导航菜单" aria-expanded="false">
         <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
@@ -61,7 +61,7 @@
 
       <div class="lb-nav-group">
         <div class="lb-nav-group-label">快速切换</div>
-        <a class="lb-nav-item is-accent" href="/admin">
+        <a class="lb-nav-item is-accent hidden" href="/admin" data-admin-only>
           <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
           <span>管理后台</span>
         </a>
@@ -73,13 +73,14 @@
     </nav>
 
     <div class="lb-sidebar-foot">
-      <div class="lb-user-card hidden" id="portal-user-badge" title="当前已登录个人账号">
+      <div class="lb-user-card hidden" id="portal-user-badge" title="当前已登录身份">
         <span class="lb-user-meta">
           <span class="dot"></span>
           <span id="portal-user-name">admin</span>
         </span>
-        <span class="pill pill-ok">个人直用</span>
+        <span class="pill pill-ok" id="portal-user-role">管理员</span>
       </div>
+      <div class="muted hidden" id="portal-quota-box" style="font-size:12px;line-height:1.5;padding:2px 4px;"></div>
       <button class="btn btn-ghost btn-sm full" id="side-portal-logout" data-portal-logout type="button">退出登录</button>
     </div>
   </aside>
@@ -94,7 +95,7 @@
       <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
       <span>下载插件</span>
     </a>
-    <a class="lb-pill-btn" href="/admin">管理后台</a>
+    <a class="lb-pill-btn hidden" href="/admin" data-admin-only>管理后台</a>
     <span class="lb-bar-sep" aria-hidden="true"></span>
     <button class="lb-icon-btn" id="theme-toggle" data-theme-toggle type="button" title="切换明暗主题" aria-label="切换明暗主题"></button>
     <button class="lb-icon-btn" id="btn-portal-logout" data-portal-logout type="button" title="退出登录" aria-label="退出登录">
@@ -125,11 +126,11 @@
         <div class="portal-header-meta" aria-label="服务保障指标">
           <span class="lb-dot-status">
             <span class="lb-dot-pulse" aria-hidden="true"></span>
-            <span>个人专属在线</span>
+            <span id="portal-status-text">独立会话在线</span>
           </span>
           <span class="pill mono">AES-256 会话隔离</span>
           <span class="pill mono">20–90s 自动激活</span>
-          <span class="pill">免 CDK 直用</span>
+          <span class="pill hidden" id="portal-quota-pill"></span>
         </div>
       </header>
 
@@ -161,7 +162,8 @@
         <!-- Step 1: Plan & Country Select -->
         <div class="step-panel" id="panel-step-1">
           <div class="empty-plan-notice hidden" id="empty-plan-notice">
-            <p class="muted">当前还没有可用的启用套餐，请先前往 <a href="/admin">管理后台 → 套餐管理</a> 启用或同步套餐。</p>
+            <p class="muted hidden" data-admin-only>当前还没有可用的启用套餐，请先前往 <a href="/admin">管理后台 → 套餐管理</a> 启用或同步套餐。</p>
+            <p class="muted" data-member-only>当前暂无可用套餐，请联系管理员在后台启用或同步套餐后再试。</p>
           </div>
 
           <div class="verified-box" id="selected-plan-box">
@@ -472,7 +474,7 @@
       </div>
       <div class="lb-footer-links">
         <a id="support-link" class="hidden" target="_blank" rel="noopener">联系客服</a>
-        <a href="/admin">管理后台</a>
+        <a href="/admin" class="hidden" data-admin-only>管理后台</a>
       </div>
     </footer>
     </div>
@@ -509,6 +511,6 @@
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/assets/leibox-ui.js?v=1.4.0"></script>
-  <script src="/assets/portal.js?v=1.4.0"></script>
+  <script src="/assets/portal.js?v=1.5.0"></script>
 </body>
 </html>

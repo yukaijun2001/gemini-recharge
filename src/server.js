@@ -11,7 +11,7 @@ import { RedeemService } from './services/redeem-service.js';
 import { attachCloudLoginWsProxy } from './services/cloud-login-proxy.js';
 import { mountPublicRoutes } from './routes/public.js';
 import { mountAdminRoutes } from './routes/admin.js';
-import { getAdminSessionFromRequest } from './utils/admin-auth.js';
+import { getSessionFromRequest } from './utils/admin-auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -129,7 +129,7 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
 
   // 个人直用工作台（需先登录后直接进入；未登录自动跳转 /admin）
   app.get(['/', '/gemini', '/redeem'], (req, res) => {
-    if (!getAdminSessionFromRequest(req, db)) {
+    if (!getSessionFromRequest(req, db)) {
       const nextTarget = req.path === '/' ? '/gemini' : req.path;
       return res.redirect(302, `/admin?next=${encodeURIComponent(nextTarget)}`);
     }
@@ -137,8 +137,12 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
   });
 
   // 管理后台
-  app.get(['/admin', '/admin/*'], (_req, res) => {
-    res.sendFile(path.join(publicDir, 'admin.html'));
+  app.get(['/admin', '/admin/*'], (req, res) => {
+    const session = getSessionFromRequest(req, db);
+    if (session && session.user?.role !== 'admin') {
+      return res.redirect(302, '/gemini');
+    }
+    return res.sendFile(path.join(publicDir, 'admin.html'));
   });
 
   app.use((_req, res) => res.status(404).json({ error: 'NOT_FOUND' }));

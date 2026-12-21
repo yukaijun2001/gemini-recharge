@@ -59,7 +59,7 @@
           <button class="btn btn-ghost btn-xs" id="auth-theme-toggle" type="button" title="切换自动/浅色/深色主题">主题：自动</button>
         </div>
         <h1 id="auth-title">密码登录</h1>
-        <p class="muted" id="auth-subtitle">个人专属工作台，输入密码即可登录使用</p>
+        <p class="muted" id="auth-subtitle">输入管理员密码或成员独立访问码即可登录，无需账号</p>
 
         <form id="setup-form" class="form-stack hidden">
           <div class="twofa-banner">首次部署无需修改代码或 `.env`。只需设置一个登录密码，并可按需预设上游主站地址与密钥（进入后台后随时可完整配置）。</div>
@@ -90,8 +90,8 @@
         </form>
 
         <form id="login-form" class="form-stack">
-          <label>登录密码
-            <input id="login-pass" class="input" type="password" required autocomplete="current-password" placeholder="请输入登录密码">
+          <label>登录密码 / 访问码
+            <input id="login-pass" class="input" type="password" required autocomplete="current-password" placeholder="请输入管理员密码或成员独立访问码">
           </label>
           <button class="btn btn-action full" type="submit" id="btn-login">立即登录</button>
         </form>
@@ -104,7 +104,7 @@
           <button class="btn btn-primary full" type="submit" id="btn-verify-2fa">验证并登录</button>
           <button class="btn btn-ghost full" type="button" id="btn-back-login">返回密码登录</button>
         </form>
-        <div class="auth-foot muted">个人直用模式：仅需密码登录，进入后可直接使用（无需账号与 CDK）</div>
+        <div class="auth-foot muted">免账号登录：输入管理员密码进入控制台，输入成员独立访问码自动进入隔离开通台</div>
       </div>
     </div>
   </div>
@@ -183,6 +183,10 @@
 
         <div class="lb-nav-group">
           <div class="lb-nav-group-label">系统治理</div>
+          <button class="lb-nav-item side-item" data-tab="users" type="button">
+            <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>成员与配额</span>
+          </button>
           <button class="lb-nav-item side-item" data-tab="telegram" type="button">
             <svg class="icon-svg icon-svg-sm" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7z"/><path d="M22 2 11 13"/></svg>
             <span>TG 通知</span>
@@ -247,7 +251,7 @@
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>订单号</th><th>套餐</th><th>账号邮箱</th><th>地区</th><th>使用卡</th><th>状态</th><th>时间</th></tr></thead>
+              <thead><tr><th>订单号</th><th>成员</th><th>套餐</th><th>账号邮箱</th><th>地区</th><th>使用卡</th><th>状态</th><th>时间</th></tr></thead>
               <tbody id="overview-orders-body"></tbody>
             </table>
           </div>
@@ -287,6 +291,10 @@
         </div>
         <div class="card">
           <div class="toolbar">
+            <select id="ord-filter-owner" class="input input-sm" style="max-width:150px;">
+              <option value="">全部成员</option>
+              <option value="admin">超级管理员</option>
+            </select>
             <select id="ord-filter-status" class="input input-sm">
               <option value="">全部状态</option>
               <option value="RUNNING">进行中</option>
@@ -295,12 +303,12 @@
               <option value="CANCELLED">已取消</option>
             </select>
             <input id="ord-filter-country" class="input input-sm" style="max-width:110px;" placeholder="国家如 JP">
-            <input id="ord-filter-q" class="input input-sm" placeholder="搜索订单号 / 邮箱 / 套餐 / 尾号">
+            <input id="ord-filter-q" class="input input-sm" placeholder="搜索订单号 / 成员 / 邮箱 / 套餐 / 尾号">
             <button class="btn btn-ghost btn-sm" id="btn-filter-orders" type="button">筛选</button>
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>订单号</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th></tr></thead>
+              <thead><tr><th>订单号</th><th>归属成员</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th></tr></thead>
               <tbody id="orders-body"></tbody>
             </table>
           </div>
@@ -362,6 +370,40 @@
       </section>
 
       <!-- 7. Telegram -->
+      <!-- 6B. Members & Quota Isolation -->
+      <section class="tab-panel hidden" id="tab-users">
+        <div class="page-head">
+          <div>
+            <h2>成员与配额隔离</h2>
+            <p class="muted">为每位成员分发独立访问码（免输账号直接登录），共享主卡池并按次控制配额；会话槽、订单记录与频控全维度隔离，普通成员无法进入管理后台</p>
+          </div>
+          <div class="inline">
+            <button class="btn btn-ghost" id="btn-load-users" type="button">刷新列表</button>
+            <button class="btn btn-primary" id="btn-open-user-modal" type="button">+ 新增成员</button>
+          </div>
+        </div>
+        <div class="stats-grid compact" id="users-stats"></div>
+        <div class="card">
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>成员名称 / 备注</th>
+                  <th>访问码尾号</th>
+                  <th>状态</th>
+                  <th>累计配额（已用/上限）</th>
+                  <th>每日配额（今日/上限）</th>
+                  <th>卡池模式</th>
+                  <th>在线 / 最近登录</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="users-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <section class="tab-panel hidden" id="tab-telegram">
         <div class="page-head">
           <div>
@@ -653,6 +695,6 @@
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/assets/leibox-ui.js?v=1.4.0"></script>
-  <script src="/assets/admin.js?v=1.4.1"></script>
+  <script src="/assets/admin.js?v=1.5.0"></script>
 </body>
 </html>

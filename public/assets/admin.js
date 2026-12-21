@@ -7,6 +7,7 @@ const appState = {
   countries: [],
   cards: [],
   orders: [],
+  users: [],
   settings: null
 };
 
@@ -157,7 +158,7 @@ function showAuthScreen() {
   $('login-form').classList.remove('hidden');
   $('twofa-form').classList.add('hidden');
   $('auth-title').textContent = '密码登录';
-  $('auth-subtitle').textContent = '个人专属工作台，输入密码即可登录使用';
+  $('auth-subtitle').textContent = '输入管理员密码或成员独立访问码即可登录，无需账号';
   appState.temp2faToken = null;
   setTimeout(() => $('login-pass')?.focus(), 0);
 }
@@ -175,7 +176,7 @@ function showAuthScreenForTarget() {
   showAuthScreen();
   const nextTarget = getSafeNextRedirect();
   if (nextTarget) {
-    $('auth-subtitle').textContent = '个人直用模式：登录后将自动进入订阅开通工作台';
+    $('auth-subtitle').textContent = '输入管理员密码或成员独立访问码，登录后自动进入开通工作台';
   }
 }
 
@@ -199,8 +200,9 @@ function renderAdminProfile(admin) {
   }
   if ($('admin-sessions-info')) {
     const cnt = Number(admin.activeSessions || 1);
+    const memberCnt = Number(admin.activeMemberSessions || 0);
     const hrs = Number(admin.sessionTtlHours || 12);
-    $('admin-sessions-info').textContent = `当前在线会话：${cnt} 个 · 登录有效期 ${hrs} 小时（改密自动踢出全部设备）`;
+    $('admin-sessions-info').textContent = `管理员在线会话：${cnt} 个 · 成员在线：${memberCnt} 个 · 登录有效期 ${hrs} 小时`;
   }
 }
 
@@ -261,6 +263,10 @@ $('login-form').addEventListener('submit', async (e) => {
       $('auth-subtitle').textContent = '请输入验证器动态码完成二次验证';
       $('login-2fa-code').value = '';
       $('login-2fa-code').focus();
+    } else if (res.role === 'member' || !res.admin) {
+      toast(`欢迎回来，${res.user?.displayName || res.user?.name || '成员'}，正在进入开通工作台...`, 'ok');
+      location.replace(res.redirectTo || '/gemini');
+      return;
     } else {
       if (redirectToNextIfRequested()) return;
       toast('登录成功', 'ok');
@@ -307,9 +313,10 @@ document.querySelectorAll('[data-admin-logout], #btn-logout').forEach((btn) => {
 const TAB_LOADERS = {
   overview: loadOverview,
   plans: () => loadCountriesCache().then(loadPlans),
-  orders: loadOrders,
+  orders: () => loadUsersCache().then(loadOrders),
   countries: loadCountries,
   cards: () => loadCountriesCache().then(loadCards),
+  users: loadUsers,
   telegram: () => Promise.all([loadSettings(), loadTgLogs()]),
   settings: loadSettings
 };
@@ -336,6 +343,29 @@ async function loadPlansCache() {
 async function loadCountriesCache() {
   const res = await api('/api/admin/countries');
   appState.countries = res.countries || [];
+}
+
+async function loadUsersCache() {
+  try {
+    const res = await api('/api/admin/users');
+    appState.users = res.users || [];
+    renderOrderOwnerFilterOptions();
+  } catch { /* ignore */ }
+}
+
+function renderOrderOwnerFilterOptions() {
+  const sel = $('ord-filter-owner');
+  if (!sel) return;
+  const current = sel.value || '';
+  const opts = [
+    '<option value="">全部成员</option>',
+    '<option value="admin">超级管理员</option>',
+    ...(appState.users || []).map((u) => (
+      `<option value="${esc(u.id)}">${esc(u.name)}${u.enabled ? '' : '（已停用）'}</option>`
+    ))
+  ];
+  sel.innerHTML = opts.join('');
+  sel.value = current;
 }
 
 // ---------- 1. Overview ----------
@@ -368,7 +398,9 @@ async function loadOverview() {
     const s = res.stats;
     $('overview-stats').innerHTML = [
       { label: '今日 / 累计订单', val: `${s.ordersToday} / ${s.ordersTotal}`, sub: `进行中 ${s.ordersRunning} · 成功率 ${s.successRate}%` },
-      { label: '使用模式', val: '个人直用', sub: 'CDK 已禁用 · 登录后直接开通' },
+      s.membersTotal > 0
+        ? { label: '多成员隔离', val: `${s.membersEnabled} / ${s.membersTotal} 人`, sub: `成员在线 ${s.activeMemberSessions || 0} · 管理员在线 ${s.activeAdminSessions || 1}` }
+        : { label: '多成员隔离', val: '单人直用', sub: '可在「成员与配额」分发独立访问码' },
       { label: '卡池可用卡（一卡一用）', val: `${s.cardStats.active} 张`, sub: `已禁用 ${s.cardStats.disabled} · 拒付 ${s.cardStats.declined}` },
       { label: '启用套餐 / 国家地区', val: `${s.activePlans} / ${s.activeCountries}`, sub: `成功订单 ${s.ordersSuccess} · 失败 ${s.ordersFailed}` }
     ].map((item) => `
@@ -383,6 +415,7 @@ async function loadOverview() {
     $('overview-orders-body').innerHTML = orders.length
       ? orders.map((o) => `<tr>
           <td class="mono">${esc(o.orderNo)}</td>
+          <td><span class="pill ${o.ownerRole === 'member' ? 'pill-info' : 'pill-muted'}">${esc(o.ownerName || 'admin')}</span></td>
           <td>${esc(o.planName)}</td>
           <td class="mono">${esc(o.email || '-')}</td>
           <td>${esc(o.countryCode)}${o.lockedRegion ? ` <span class="pill">锁区 ${esc(o.lockedRegion)}</span>` : ''}</td>
@@ -396,7 +429,7 @@ async function loadOverview() {
           }${o.status === 'SUCCESS' && o.autoRenewCancelled ? ' <span class="pill pill-ok">已自动取消次月订阅</span>' : ''}</td>
           <td class="muted">${esc(fmtTime(o.createdAt))}</td>
         </tr>`).join('')
-      : '<tr><td colspan="7" class="muted">暂无开通订单</td></tr>';
+      : '<tr><td colspan="8" class="muted">暂无开通订单</td></tr>';
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -683,6 +716,7 @@ $('btn-sync-plans').addEventListener('click', async () => {
 async function loadOrders() {
   try {
     const qs = new URLSearchParams({
+      ownerId: $('ord-filter-owner')?.value || '',
       status: $('ord-filter-status').value,
       country: $('ord-filter-country').value.trim(),
       q: $('ord-filter-q').value.trim()
@@ -699,6 +733,7 @@ async function loadOrders() {
         const boundLast4 = o.boundCardLast4 || (String(o.cardMasked || '').match(/(\d{4})\b/)?.[1] || '');
         return `<tr>
           <td class="mono"><strong>${esc(o.orderNo)}</strong></td>
+          <td><span class="pill ${o.ownerRole === 'member' ? 'pill-info' : 'pill-muted'}">${esc(o.ownerName || 'admin')}</span></td>
           <td><div>${esc(o.planName)}</div><div style="margin-top:3px;">${modeLabel}</div></td>
           <td class="mono">${esc(o.email || '-')}</td>
           <td>${esc(o.countryCode)}${o.currency ? `<span class="muted">/${esc(o.currency)}</span>` : ''}${o.lockedRegion ? ` <span class="pill">锁区 ${esc(o.lockedRegion)}</span>` : ''}</td>
@@ -728,7 +763,7 @@ async function loadOrders() {
           </td>
         </tr>`;
       }).join('')
-      : '<tr><td colspan="8" class="muted">暂无开通订单</td></tr>';
+      : '<tr><td colspan="9" class="muted">暂无开通订单</td></tr>';
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -736,6 +771,7 @@ async function loadOrders() {
 
 $('btn-load-orders').addEventListener('click', loadOrders);
 $('btn-filter-orders').addEventListener('click', loadOrders);
+$('ord-filter-owner')?.addEventListener('change', loadOrders);
 
 function openRegionConfirmModal(orderId) {
   const cached = appState.orders.find((x) => x.id === orderId) || { id: orderId, orderNo: orderId };
@@ -1441,6 +1477,238 @@ async function loadSettings() {
   }
 }
 
+// ---------- 6B. Members & Quota Isolation ----------
+function generateRandomAccessCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(10);
+  (window.crypto || crypto).getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return `MEM-${out.slice(0, 5)}-${out.slice(5, 10)}`;
+}
+
+function copyTextWithToast(text, label = '内容') {
+  if (!text) return;
+  navigator.clipboard?.writeText(text)
+    .then(() => toast(`${label}已复制到剪贴板`, 'ok'))
+    .catch(() => toast('复制失败，请手动选中复制', 'bad'));
+}
+
+function showAccessCodeModal({ name, accessCode, quotaTotal = 0, quotaDaily = 0, isReset = false }) {
+  const quotaDesc = [
+    quotaTotal > 0 ? `累计上限 ${quotaTotal} 次` : '累计不限',
+    quotaDaily > 0 ? `每日上限 ${quotaDaily} 次` : '每日不限'
+  ].join(' · ');
+  const shareText = `访问地址：${location.origin}/gemini\n独立访问码：${accessCode}\n说明：无需账号，打开页面直接输入访问码即可使用`;
+  openModal(isReset ? `访问码已重置 · ${name}` : `成员创建成功 · ${name}`, `
+    <div class="twofa-banner" style="margin-bottom:14px;">
+      独立访问码仅在此展示一次（后台仅加密保存哈希与后 4 位尾号），请立即复制发送给 <strong>${esc(name)}</strong>。
+    </div>
+    <div class="form-stack">
+      <label>成员独立访问码（免输账号直接登录）
+        <div class="input-with-action">
+          <input id="created-access-code" class="input mono" type="text" value="${esc(accessCode)}" readonly>
+          <button class="btn btn-primary btn-sm" id="btn-copy-created-code" type="button">复制访问码</button>
+        </div>
+      </label>
+      <div class="muted" style="font-size:12.5px;">配额策略：${esc(quotaDesc)} · 仅可查看本人订单，不可进入管理后台</div>
+      <div class="inline" style="margin-top:6px;">
+        <button class="btn btn-secondary btn-sm" id="btn-copy-share-msg" type="button">复制完整登录说明（含网址）</button>
+        <button class="btn btn-ghost btn-sm" id="btn-close-created-code" type="button">完成关闭</button>
+      </div>
+    </div>
+  `);
+  $('btn-copy-created-code')?.addEventListener('click', () => copyTextWithToast(accessCode, '独立访问码'));
+  $('btn-copy-share-msg')?.addEventListener('click', () => copyTextWithToast(shareText, '完整登录说明'));
+  $('btn-close-created-code')?.addEventListener('click', closeModal);
+}
+
+async function loadUsers() {
+  try {
+    const res = await api('/api/admin/users');
+    appState.users = res.users || [];
+    renderOrderOwnerFilterOptions();
+    const st = res.stats || {};
+    const cs = res.cardStats || {};
+    $('users-stats').innerHTML = [
+      { label: '成员总数 / 启用中', val: `${st.total || 0} / ${st.enabled || 0}` },
+      { label: '成员在线会话', val: st.activeSessions || 0 },
+      { label: '成员累计成功开通', val: `${st.totalSuccess || 0} 次` },
+      { label: '共享主卡池可用', val: `${cs.active || 0} 张` }
+    ].map((x) => `<div class="stat-box"><div class="stat-label">${esc(x.label)}</div><div class="stat-val">${esc(x.val)}</div></div>`).join('');
+
+    $('users-body').innerHTML = appState.users.length
+      ? appState.users.map((u) => {
+          const usage = u.usage || {};
+          const totalText = u.quotaTotal > 0
+            ? `<strong>${esc(usage.consumedTotal || 0)}</strong> / ${esc(u.quotaTotal)}${u.remainingTotal === 0 ? ' <span class="pill pill-bad">已满</span>' : ''}`
+            : `<strong>${esc(usage.successTotal || 0)}</strong> / 不限`;
+          const dailyText = u.quotaDaily > 0
+            ? `<strong>${esc(usage.consumedToday || 0)}</strong> / ${esc(u.quotaDaily)}${u.remainingDaily === 0 ? ' <span class="pill pill-warn">今日已满</span>' : ''}`
+            : `<strong>${esc(usage.successToday || 0)}</strong> / 不限`;
+          const poolText = u.cardGroupTag
+            ? `<span class="pill pill-info mono">专属: ${esc(u.cardGroupTag)}</span> <span class="muted">(${esc(u.exclusiveCardsAvailable ?? 0)}张)</span>`
+            : '<span class="pill pill-muted">共用主卡池</span>';
+          return `<tr>
+            <td>
+              <div><strong>${esc(u.name)}</strong></div>
+              ${u.note ? `<div class="muted" style="font-size:12px;margin-top:2px;">${esc(u.note)}</div>` : ''}
+            </td>
+            <td class="mono">${esc(u.accessCodeHint || '••••')}</td>
+            <td>${u.enabled ? '<span class="pill pill-ok">启用中</span>' : '<span class="pill pill-bad">已停用</span>'}</td>
+            <td>${totalText}${usage.activeNow ? ` <span class="muted">(进行中${usage.activeNow})</span>` : ''}</td>
+            <td>${dailyText}</td>
+            <td>${poolText}</td>
+            <td class="muted">
+              <div>${u.activeSessions > 0 ? `<span class="pill pill-ok">在线 ${u.activeSessions}</span>` : '离线'}</div>
+              <div style="font-size:11.5px;margin-top:2px;">${u.lastLoginAt ? esc(fmtTime(u.lastLoginAt)) : '从未登录'}</div>
+            </td>
+            <td class="inline">
+              <button class="btn btn-ghost btn-xs" data-user-edit="${esc(u.id)}">编辑配额</button>
+              <button class="btn btn-secondary btn-xs" data-user-reset-pass="${esc(u.id)}">重置访问码</button>
+              <button class="btn btn-ghost btn-xs" data-user-toggle="${esc(u.id)}" data-next="${u.enabled ? '0' : '1'}">${u.enabled ? '停用' : '启用'}</button>
+              ${u.activeSessions > 0 ? `<button class="btn btn-ghost btn-xs" data-user-kick="${esc(u.id)}">踢下线</button>` : ''}
+              <button class="btn btn-danger btn-xs" data-user-del="${esc(u.id)}">删</button>
+            </td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="8" class="muted">暂无普通成员。点击右上角「+ 新增成员」即可分发独立访问码（免输账号、共享卡池、独立配额与订单隔离）</td></tr>';
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+}
+
+function openUserModal(existing) {
+  const isEdit = Boolean(existing);
+  const defaultCode = isEdit ? '' : generateRandomAccessCode();
+  openModal(isEdit ? `编辑成员与配额 · ${existing.name}` : '新增成员（分发独立访问码）', `
+    <form id="user-form" class="form-grid">
+      <label class="span-2">成员备注名称（仅用于识别与订单归属，成员登录时无需输入）
+        <input name="name" class="input" maxlength="40" required value="${esc(existing?.name || '')}" placeholder="如：张三 / 团队成员A">
+      </label>
+      ${isEdit ? '' : `
+        <label class="span-2">独立访问码 / 登录密码（至少 6 位，全局唯一，成员在登录页直接输入此码登录）
+          <div class="input-with-action">
+            <input id="uf-password" name="password" class="input mono" minlength="6" maxlength="128" required value="${esc(defaultCode)}" placeholder="至少 6 位，推荐随机生成">
+            <button class="btn btn-secondary btn-sm" id="btn-gen-user-code" type="button">随机生成</button>
+            <button class="btn btn-ghost btn-sm" id="btn-copy-user-code" type="button">复制</button>
+          </div>
+        </label>
+      `}
+      <label>累计开通次数上限（0 = 不限）
+        <input name="quotaTotal" class="input" type="number" min="0" max="100000" value="${esc(isEdit ? (existing.quotaTotal ?? 0) : 10)}">
+      </label>
+      <label>每日开通次数上限（0 = 不限）
+        <input name="quotaDaily" class="input" type="number" min="0" max="10000" value="${esc(isEdit ? (existing.quotaDaily ?? 0) : 0)}">
+      </label>
+      <label class="span-2">备注（可选）
+        <input name="note" class="input" maxlength="200" value="${esc(existing?.note || '')}" placeholder="如：仅限本周测试 / 朋友自用">
+      </label>
+      <details class="span-2 setup-optional"${existing?.cardGroupTag ? ' open' : ''}>
+        <summary>高级可选：专属卡池分组（默认留空 = 共用老板主卡池）</summary>
+        <div class="form-stack setup-optional-body">
+          <label>指定专属卡池分组标签（留空则共用公共卡池）
+            <input name="cardGroupTag" class="input mono" maxlength="40" value="${esc(existing?.cardGroupTag || '')}" placeholder="留空表示共用主卡池；填写如 vip-alice 则仅消耗该分组卡片">
+          </label>
+        </div>
+      </details>
+      <label class="span-2 check-line"><input type="checkbox" name="enabled" ${!isEdit || existing.enabled ? 'checked' : ''}> 启用该成员访问码</label>
+      <div class="span-2"><button class="btn btn-primary full" type="submit">${isEdit ? '保存成员配置' : '创建成员并生成访问码'}</button></div>
+    </form>
+  `);
+  $('btn-gen-user-code')?.addEventListener('click', () => {
+    const inp = $('uf-password');
+    if (inp) inp.value = generateRandomAccessCode();
+  });
+  $('btn-copy-user-code')?.addEventListener('click', () => {
+    copyTextWithToast($('uf-password')?.value.trim(), '独立访问码');
+  });
+  $('user-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      name: String(fd.get('name') || '').trim(),
+      quotaTotal: Math.max(0, Number(fd.get('quotaTotal') || 0)),
+      quotaDaily: Math.max(0, Number(fd.get('quotaDaily') || 0)),
+      cardGroupTag: String(fd.get('cardGroupTag') || '').trim(),
+      note: String(fd.get('note') || '').trim(),
+      enabled: fd.get('enabled') === 'on'
+    };
+    try {
+      if (isEdit) {
+        await api(`/api/admin/users/${encodeURIComponent(existing.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        });
+        closeModal();
+        toast('成员配额与配置已更新', 'ok');
+        loadUsers();
+      } else {
+        const accessCode = String(fd.get('password') || '').trim();
+        await api('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, password: accessCode })
+        });
+        loadUsers();
+        showAccessCodeModal({
+          name: payload.name,
+          accessCode,
+          quotaTotal: payload.quotaTotal,
+          quotaDaily: payload.quotaDaily,
+          isReset: false
+        });
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+}
+
+function openResetUserPasswordModal(user) {
+  const freshCode = generateRandomAccessCode();
+  openModal(`重置独立访问码 · ${user.name}`, `
+    <form id="user-reset-pass-form" class="form-stack">
+      <div class="twofa-banner">重置后该成员已登录的旧设备会立即下线，必须使用新的访问码重新登录。</div>
+      <label>新的独立访问码 / 登录密码（至少 6 位）
+        <div class="input-with-action">
+          <input id="urf-password" name="password" class="input mono" minlength="6" maxlength="128" required value="${esc(freshCode)}">
+          <button class="btn btn-secondary btn-sm" id="btn-gen-reset-code" type="button">随机生成</button>
+        </div>
+      </label>
+      <button class="btn btn-primary full" type="submit">确认重置并踢出旧会话</button>
+    </form>
+  `);
+  $('btn-gen-reset-code')?.addEventListener('click', () => {
+    const inp = $('urf-password');
+    if (inp) inp.value = generateRandomAccessCode();
+  });
+  $('user-reset-pass-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const newCode = ($('urf-password')?.value || '').trim();
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(user.id)}/password`, {
+        method: 'POST',
+        body: JSON.stringify({ password: newCode })
+      });
+      loadUsers();
+      showAccessCodeModal({
+        name: user.name,
+        accessCode: newCode,
+        quotaTotal: user.quotaTotal,
+        quotaDaily: user.quotaDaily,
+        isReset: true
+      });
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+}
+
+$('btn-load-users')?.addEventListener('click', loadUsers);
+$('btn-open-user-modal')?.addEventListener('click', () => openUserModal(null));
+
 async function loadTgLogs() {
   try {
     const res = await api('/api/admin/tg-logs');
@@ -1930,7 +2198,7 @@ document.addEventListener('click', async (e) => {
         </div>
       ` : ''}
       <div class="form-grid" style="margin-bottom:14px;">
-        ${o.cdkCode ? `<div><span class="muted">历史 CDK</span><div class="mono">${esc(o.cdkCode)}</div></div>` : '<div><span class="muted">使用模式</span><div>个人直用（免 CDK）</div></div>'}
+        <div><span class="muted">下单成员</span><div><strong>${esc(o.ownerName || 'admin')}</strong> <span class="pill ${o.ownerRole === 'member' ? 'pill-info' : 'pill-muted'}">${o.ownerRole === 'member' ? '普通成员' : '超级管理员'}</span></div></div>
         <div><span class="muted">套餐 / 模式</span><div>${esc(o.planName)} (${esc(o.upstreamPlanId)}) · <strong>${esc(modeText)}</strong></div></div>
         <div><span class="muted">${isGpt ? 'ChatGPT 账号' : 'Google 账号'}</span><div class="mono">${esc(o.email || '-')}</div></div>
         <div><span class="muted">地区 / 代理</span><div class="mono">${esc(o.countryCode)}${o.currency ? `/${esc(o.currency)}` : ''}${o.lockedRegion ? `（锁区 ${esc(o.lockedRegion)}）` : ''} · ${esc(o.proxyUsed || '无')}</div></div>
@@ -2004,6 +2272,59 @@ document.addEventListener('click', async (e) => {
       toast('订单记录已删除', 'ok');
       loadOrders();
     } catch (err) { toast(err.message, 'bad'); }
+    return;
+  }
+
+  const userEdit = e.target.closest('[data-user-edit]');
+  if (userEdit) {
+    const u = appState.users.find((x) => x.id === userEdit.dataset.userEdit);
+    if (u) openUserModal(u);
+    return;
+  }
+
+  const userReset = e.target.closest('[data-user-reset-pass]');
+  if (userReset) {
+    const u = appState.users.find((x) => x.id === userReset.dataset.userResetPass);
+    if (u) openResetUserPasswordModal(u);
+    return;
+  }
+
+  const userToggle = e.target.closest('[data-user-toggle]');
+  if (userToggle) {
+    const nextEnabled = userToggle.dataset.next === '1';
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(userToggle.dataset.userToggle)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      toast(nextEnabled ? '成员访问码已启用' : '成员访问码已停用并踢出在线会话', 'ok');
+      loadUsers();
+    } catch (err) { toast(err.message, 'bad'); }
+    return;
+  }
+
+  const userKick = e.target.closest('[data-user-kick]');
+  if (userKick) {
+    try {
+      const r = await api(`/api/admin/users/${encodeURIComponent(userKick.dataset.userKick)}/logout`, {
+        method: 'POST',
+        body: '{}'
+      });
+      toast(`已踢出该成员 ${r.revokedCount || 0} 个在线会话`, 'ok');
+      loadUsers();
+    } catch (err) { toast(err.message, 'bad'); }
+    return;
+  }
+
+  const userDel = e.target.closest('[data-user-del]');
+  if (userDel) {
+    const u = appState.users.find((x) => x.id === userDel.dataset.userDel);
+    if (!confirm(`确认删除成员「${u?.name || ''}」？其历史订单记录会保留，但访问码将立即失效。`)) return;
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(userDel.dataset.userDel)}`, { method: 'DELETE' });
+      toast('成员已删除', 'ok');
+      loadUsers();
+    } catch (err) { toast(err.message, 'bad'); }
   }
 });
 
@@ -2057,6 +2378,10 @@ applyAdminTheme(localStorage.getItem('portal_admin_theme') || 'auto');
       return;
     }
     const res = await api('/api/admin/auth/me');
+    if (res.role === 'member' || !res.admin) {
+      location.replace('/gemini');
+      return;
+    }
     if (redirectToNextIfRequested()) return;
     showAdminShell(res.admin);
   } catch {

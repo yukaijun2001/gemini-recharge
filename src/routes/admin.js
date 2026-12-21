@@ -12,6 +12,7 @@ import {
   parseCookies,
   setAdminCookie,
   clearAdminCookie,
+  createRequireAuth,
   createRequireAdmin
 } from '../utils/admin-auth.js';
 
@@ -59,12 +60,13 @@ export function mountAdminRoutes({
     }
     record.count += 1;
     loginAttempts.set(ip, record);
-    if (record.count > 20) {
+    if (record.count > 30) {
       return res.status(429).json({ error: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请 15 分钟后再试' });
     }
     return next();
   }
 
+  const requireAuth = createRequireAuth(db);
   const requireAdmin = createRequireAdmin(db);
   const cdkDisabledHandler = (_req, res) => res.status(410).json({
     ok: false,
@@ -130,19 +132,34 @@ export function mountAdminRoutes({
       });
     }
     const { password } = req.body ?? {};
-    const auth = db.authenticateAdminPassword(password);
+    const auth = db.authenticatePassword(password);
     if (!auth.ok) {
-      return res.status(401).json({ error: auth.error, message: '密码错误' });
-    }
-    if (auth.require2fa) {
-      return res.json({ ok: true, require2fa: true, tempToken: auth.tempToken });
+      const status = auth.error === 'MEMBER_DISABLED' ? 403 : 401;
+      return res.status(status).json({ error: auth.error, message: auth.message || '密码或访问码错误' });
     }
     const ip = req.ip || req.socket?.remoteAddress || '';
     const ua = req.get('user-agent') || '';
-    const sess = db.createAdminSession({ ip, ua });
+    loginAttempts.delete(ip || 'unknown');
+    if (auth.require2fa) {
+      return res.json({ ok: true, require2fa: true, tempToken: auth.tempToken });
+    }
+    if (auth.role === 'member') {
+      const sess = db.createSession({ userId: auth.userId, role: 'member', ip, ua });
+      setAdminCookie(res, sess.token, req, sess.ttlSec);
+      return res.json({
+        ok: true,
+        require2fa: false,
+        role: 'member',
+        user: auth.user,
+        admin: null,
+        redirectTo: '/gemini'
+      });
+    }
+    const sess = db.createSession({ userId: 'admin', role: 'admin', ip, ua });
     setAdminCookie(res, sess.token, req, sess.ttlSec);
-    telegram.notifyAdminLogin({ username: db.getAdminProfile().username, ip, ua, via2fa: false }).catch(() => {});
-    return res.json({ ok: true, require2fa: false, admin: db.getAdminProfile() });
+    const adminProfile = db.getAdminProfile();
+    telegram.notifyAdminLogin({ username: adminProfile.username, ip, ua, via2fa: false }).catch(() => {});
+    return res.json({ ok: true, require2fa: false, role: 'admin', user: adminProfile, admin: adminProfile });
   });
 
   app.post('/api/admin/auth/verify-2fa', checkLoginRateLimit, express.json({ limit: '8kb' }), (req, res) => {
@@ -163,10 +180,12 @@ export function mountAdminRoutes({
     }
     const ip = req.ip || req.socket?.remoteAddress || '';
     const ua = req.get('user-agent') || '';
+    loginAttempts.delete(ip || 'unknown');
     const sess = db.createAdminSession({ ip, ua });
     setAdminCookie(res, sess.token, req, sess.ttlSec);
-    telegram.notifyAdminLogin({ username: db.getAdminProfile().username, ip, ua, via2fa: true }).catch(() => {});
-    return res.json({ ok: true, usedBackup: verified.usedBackup, admin: db.getAdminProfile() });
+    const adminProfile = db.getAdminProfile();
+    telegram.notifyAdminLogin({ username: adminProfile.username, ip, ua, via2fa: true }).catch(() => {});
+    return res.json({ ok: true, usedBackup: verified.usedBackup, role: 'admin', user: adminProfile, admin: adminProfile });
   });
 
   app.post('/api/admin/auth/logout', (req, res) => {
@@ -176,21 +195,28 @@ export function mountAdminRoutes({
     return res.json({ ok: true });
   });
 
-  app.post('/api/admin/auth/logout-all', requireAdmin, (_req, res) => {
-    const r = db.revokeAllAdminSessions();
+  app.post('/api/admin/auth/logout-all', requireAdmin, express.json({ limit: '4kb' }), (req, res) => {
+    const includeMembers = Boolean(req.body?.includeMembers);
+    const r = db.revokeAllAdminSessions({ includeMembers });
     clearAdminCookie(res);
     return res.json({ ok: true, revokedCount: r.revokedCount, reloginRequired: true });
   });
 
-  app.get('/api/admin/auth/me', requireAdmin, (req, res) => {
-    return res.json({ admin: req.admin });
+  app.get('/api/admin/auth/me', requireAuth, (req, res) => {
+    return res.json({
+      ok: true,
+      role: req.user.role,
+      user: req.user,
+      admin: req.admin
+    });
   });
 
   app.post('/api/admin/auth/password', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
     const { oldPassword, newPassword, newUsername } = req.body ?? {};
     const r = db.changeAdminPassword(oldPassword, newPassword, newUsername);
     if (r.error) {
-      const msg = r.error === 'OLD_PASSWORD_WRONG' ? '原密码不正确' : '新密码长度不能少于 8 位';
+      const msg = r.message
+        || (r.error === 'OLD_PASSWORD_WRONG' ? '原密码不正确' : '新密码长度不能少于 8 位');
       return res.status(400).json({ error: r.error, message: msg });
     }
     clearAdminCookie(res);
@@ -422,6 +448,7 @@ export function mountAdminRoutes({
     const orders = db.listOrders({
       status: String(req.query.status || ''),
       country: String(req.query.country || ''),
+      ownerId: String(req.query.ownerId || ''),
       q: String(req.query.q || ''),
       limit: Number(req.query.limit || 200)
     }).map(sanitizeAdminOrder);
@@ -546,6 +573,59 @@ export function mountAdminRoutes({
     const r = db.deleteOrder(req.params.id);
     if (r.error) return res.status(404).json(r);
     return res.json(r);
+  });
+
+  // ---------- Members (Multi-User Access & Quota Isolation) ----------
+  app.get('/api/admin/users', requireAdmin, (_req, res) => {
+    const users = db.listMembers();
+    const stats = {
+      total: users.length,
+      enabled: users.filter((u) => u.enabled).length,
+      disabled: users.filter((u) => !u.enabled).length,
+      activeSessions: users.reduce((sum, u) => sum + Number(u.activeSessions || 0), 0),
+      totalSuccess: users.reduce((sum, u) => sum + Number(u.usage?.successTotal || 0), 0)
+    };
+    return res.json({ ok: true, users, stats, cardStats: db.getCardStats() });
+  });
+
+  app.post('/api/admin/users', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.createMember(req.body ?? {});
+    if (r.error) {
+      const status = r.error === 'PASSWORD_CONFLICT' ? 409 : 400;
+      return res.status(status).json({ ok: false, error: r.error, message: r.message || r.error });
+    }
+    return res.status(201).json(r);
+  });
+
+  app.patch('/api/admin/users/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+    const r = db.updateMember(req.params.id, req.body ?? {});
+    if (r.error) {
+      const status = r.error === 'MEMBER_NOT_FOUND' ? 404 : 400;
+      return res.status(status).json({ ok: false, error: r.error, message: r.message || r.error });
+    }
+    return res.json(r);
+  });
+
+  app.post('/api/admin/users/:id/password', requireAdmin, express.json({ limit: '8kb' }), (req, res) => {
+    const r = db.resetMemberPassword(req.params.id, req.body?.password);
+    if (r.error) {
+      const status = r.error === 'MEMBER_NOT_FOUND' ? 404 : (r.error === 'PASSWORD_CONFLICT' ? 409 : 400);
+      return res.status(status).json({ ok: false, error: r.error, message: r.message || r.error });
+    }
+    return res.json(r);
+  });
+
+  app.post('/api/admin/users/:id/logout', requireAdmin, (req, res) => {
+    const member = db.getMember(req.params.id);
+    if (!member) return res.status(404).json({ ok: false, error: 'MEMBER_NOT_FOUND', message: '成员不存在' });
+    const r = db.revokeUserSessions(member.id);
+    return res.json({ ok: true, revokedCount: r.revokedCount, user: db.getMemberProfile(member.id) });
+  });
+
+  app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
+    const r = db.deleteMember(req.params.id);
+    if (r.error) return res.status(404).json({ ok: false, error: r.error, message: r.message || r.error });
+    return res.json({ ok: true });
   });
 
   // ---------- Settings, Upstream Test & TG ----------
