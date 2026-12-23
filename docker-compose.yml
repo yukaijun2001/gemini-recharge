@@ -5,6 +5,9 @@ services:
     container_name: gemini-cdk-portal
     restart: unless-stopped
     init: true
+    depends_on:
+      novnc-browser:
+        condition: service_healthy
     ports:
       - "${HOST_PORT:-10007}:${PORT:-10007}"
     env_file:
@@ -13,8 +16,35 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - DATA_DIR=/app/data
+      - NOVNC_CONTROLLER_URL=http://novnc-browser:6080
     volumes:
       - ./data:/app/data
     extra_hosts:
       # 让容器可通过 http://host.docker.internal:8900 访问宿主机上的上游 API
       - "host.docker.internal:host-gateway"
+
+  # noVNC / Chromium 工作台：只在 Docker 内网暴露 6080，不向宿主机发布端口。
+  # 所有访问都必须先经过 cdk-portal（10007）的登录鉴权和逐会话归属校验。
+  novnc-browser:
+    build:
+      context: ./novnc
+    image: gemini-novnc-browser:latest
+    container_name: gemini-novnc-browser
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    expose:
+      - "6080"
+    environment:
+      - TZ=Asia/Shanghai
+      - NOVNC_PORT=6080
+      - NOVNC_BOOTSTRAP_HOST=cdk-portal
+      - NOVNC_MAX_SESSIONS=${NOVNC_MAX_SESSIONS:-4}
+      - NOVNC_MAX_SESSIONS_PER_OWNER=${NOVNC_MAX_SESSIONS_PER_OWNER:-2}
+      - NOVNC_IDLE_SECONDS=${NOVNC_IDLE_SECONDS:-1800}
+    shm_size: 1gb
+    pids_limit: 768
+    mem_limit: 2g
+    cpus: 2.0
+    security_opt:
+      - no-new-privileges:true

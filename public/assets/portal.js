@@ -258,6 +258,7 @@ function renderOrderCard(order) {
           <div>密码仅直接提交至 Google 官方页面，平台不存储您的账号密码；完成登录后将继续开通订阅流程。</div>
           <div class="three-ds-support-actions">
             ${canReopenCloud ? `<button class="btn btn-primary btn-sm" type="button" data-reopen-cloud-login="1">打开 / 继续云端登录窗口</button>` : '<span class="muted">如不小心关闭了当前页面导致窗口断开，可稍后重新发起开通</span>'}
+            <a class="btn btn-secondary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开独立人工验证浏览器</a>
           </div>
         </div>
       ` : ''}
@@ -285,6 +286,7 @@ function renderOrderCard(order) {
           <div>${esc(order.threeDsNotice || '请将下方订单号发给客服，客服在后台完成发卡行 3DS 人工验证后，系统会自动继续完成订阅付款，本页面将实时更新结果。')}</div>
           <div class="three-ds-support-actions">
             <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
+            <a class="btn btn-primary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证浏览器</a>
             ${support ? `<a class="btn btn-primary btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">立即联系客服 (${esc(support.raw)})</a>` : '<span class="muted">请通过购卡渠道或页面底部联系方式联系客服处理</span>'}
           </div>
         </div>
@@ -299,6 +301,7 @@ function renderOrderCard(order) {
           ${is3dsFailed ? `
             <div class="three-ds-support-actions">
               <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
+              <a class="btn btn-secondary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证浏览器</a>
               ${state.user?.role === 'admin'
                 ? '<a class="btn btn-primary btn-sm" href="/admin">前往管理后台处理</a>'
                 : '<span class="muted">请复制上方订单号联系管理员协助验证</span>'}
@@ -828,6 +831,10 @@ function openCloudLoginModal(session) {
   }
   if ($('cloud-login-hint')) {
     $('cloud-login-hint').textContent = '请直接点击下方画面并自行输入 Google 账号与密码完成登录，平台不存储您的密码。';
+  }
+  if ($('btn-cloud-open-novnc')) {
+    const scope = session?.orderNo ? `order:${session.orderNo}` : 'workspace';
+    $('btn-cloud-open-novnc').href = `/novnc?scope=${encodeURIComponent(scope)}`;
   }
 
   const timeoutSec = Number(session.timeoutSec || 180);

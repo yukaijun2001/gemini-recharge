@@ -9,8 +9,11 @@ import { UpstreamClient } from './services/upstream.js';
 import { GptUpstreamClient } from './services/gpt-upstream.js';
 import { RedeemService } from './services/redeem-service.js';
 import { attachCloudLoginWsProxy } from './services/cloud-login-proxy.js';
+import { NovncService } from './services/novnc.js';
+import { attachNovncWsProxy, attachUnknownWsFallback } from './services/novnc-proxy.js';
 import { mountPublicRoutes } from './routes/public.js';
 import { mountAdminRoutes } from './routes/admin.js';
+import { mountNovncRoutes } from './routes/novnc.js';
 import { getSessionFromRequest } from './utils/admin-auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +30,7 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
   const upstream = new UpstreamClient({ db });
   const gptUpstream = new GptUpstreamClient({ db });
   const redeemService = new RedeemService({ db, upstream, gptUpstream, telegram });
+  const novncService = new NovncService();
   redeemService.resumePendingOrders();
 
   let restartHandler = typeof onSelfRestart === 'function' ? onSelfRestart : null;
@@ -126,6 +130,7 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
     onSettingsUpdated: applyRuntimeSettings,
     getRuntimeInfo
   });
+  mountNovncRoutes({ app, db, novncService, publicDir });
 
   // 个人直用工作台（需先登录后直接进入；未登录自动跳转 /admin）
   app.get(['/', '/gemini', '/redeem'], (req, res) => {
@@ -160,11 +165,14 @@ export function createPortalApp({ dataDir, appRoot = rootDir, onSelfRestart = nu
     upstream,
     gptUpstream,
     redeemService,
+    novncService,
     setSelfRestartHandler(fn) {
       restartHandler = typeof fn === 'function' ? fn : null;
     }
   };
   app.attachCloudLoginWsProxy = (httpServer) => attachCloudLoginWsProxy(httpServer, { redeemService, upstream, db });
+  app.attachNovncWsProxy = (httpServer) => attachNovncWsProxy(httpServer, { db, novncService });
+  app.attachUnknownWsFallback = (httpServer) => attachUnknownWsFallback(httpServer);
   return app;
 }
 
@@ -190,6 +198,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.log(`登录与管理后台地址:          http://${host}:${port}/admin`);
   });
   app.attachCloudLoginWsProxy(server);
+  app.attachNovncWsProxy(server);
+  app.attachUnknownWsFallback(server);
   app.portal.setSelfRestartHandler(() => {
     console.log('[UPDATER] 在线更新已写入，正在退出以便 Docker / 进程守护自动重启加载新版本...');
     server.close(() => process.exit(0));

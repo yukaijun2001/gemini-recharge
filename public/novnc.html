@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>人工验证窗口 · noVNC</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/tokens.css?v=1.4.0">
+  <link rel="stylesheet" href="/assets/novnc.css?v=1.2.0">
+</head>
+<body class="novnc-page">
+  <div class="novnc-shell">
+    <header class="novnc-topbar">
+      <a class="novnc-brand" href="/gemini" aria-label="返回开通工作台">
+        <span class="novnc-brand-mark" aria-hidden="true">
+          <img src="/assets/brand-logo.svg" alt="" width="24" height="24">
+        </span>
+        <span class="novnc-brand-copy">
+          <strong>人工验证浏览器</strong>
+          <small id="novnc-scope-label">独立隔离会话</small>
+        </span>
+      </a>
+      <div class="novnc-topbar-right">
+        <span id="novnc-status" class="pill pill-warn" aria-live="polite">正在创建隔离浏览器…</span>
+        <button class="novnc-icon-btn" id="btn-novnc-theme" type="button" title="切换主题" aria-label="切换主题">
+          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.42 1.42"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
+        <a class="btn btn-ghost btn-sm" href="/gemini">返回工作台</a>
+      </div>
+    </header>
+
+    <main class="novnc-verify-card" id="novnc-verify-card">
+      <section class="novnc-verify-head">
+        <div class="novnc-verify-copy">
+          <h1 id="novnc-title">发卡行触发 3DS 安全验证</h1>
+          <p id="novnc-desc" class="novnc-desc">正在准备独立的远程浏览器。请稍候，在下方画面中按提示完成验证。</p>
+          <p id="novnc-order-meta" class="novnc-order-meta hidden"></p>
+        </div>
+        <div class="novnc-verify-side">
+          <span id="novnc-countdown" class="novnc-countdown-pill">等待验证</span>
+          <span id="novnc-connection-hint" class="novnc-connection-hint">正在连接隔离会话…</span>
+        </div>
+      </section>
+
+      <div class="novnc-prompt-line" aria-live="polite">
+        <span class="novnc-prompt-label">验证页提示：</span>
+        <span id="novnc-prompt-text">正在读取订单状态…</span>
+      </div>
+
+      <section class="novnc-action-row" aria-label="验证操作">
+        <button id="btn-novnc-open" class="btn btn-primary btn-sm" type="button">点击验证（聚焦验证画面）</button>
+        <button id="btn-novnc-done" class="btn novnc-btn-success btn-sm" type="button">我已完成验证 · 继续执行</button>
+        <button id="btn-novnc-refresh" class="btn btn-secondary btn-sm" type="button">刷新画面</button>
+        <button id="btn-novnc-cancel" class="btn btn-danger btn-sm" type="button">取消验证</button>
+      </section>
+
+      <section class="novnc-shortcut-row" aria-label="快捷按键">
+        <span class="novnc-shortcut-label">快捷按键：</span>
+        <button class="novnc-chip" type="button" data-remote-key="Escape" title="发送 Esc">close</button>
+        <button class="novnc-chip" type="button" data-remote-key="Tab" title="发送 Tab">Tab</button>
+        <button class="novnc-chip" type="button" data-remote-key="Return" title="发送 Enter">Enter</button>
+        <button class="novnc-chip" type="button" data-remote-key="BackSpace" title="发送退格">退格</button>
+        <button class="novnc-chip" type="button" data-remote-key="Left" title="向左">←</button>
+        <button class="novnc-chip" type="button" data-remote-key="Up" title="向上">↑</button>
+        <button class="novnc-chip" type="button" data-remote-key="Down" title="向下">↓</button>
+        <button class="novnc-chip" type="button" data-remote-key="Right" title="向右">→</button>
+        <button class="novnc-chip" type="button" data-remote-key="ctrl+l" title="聚焦远程地址栏">地址栏</button>
+      </section>
+
+      <section class="novnc-shortcut-row novnc-text-row" aria-label="远程文本输入">
+        <span class="novnc-shortcut-label">远程输入：</span>
+        <input id="novnc-remote-text" class="input input-sm novnc-remote-text" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入验证码 / 文本，发送到远程浏览器的当前焦点">
+        <button id="btn-novnc-send-text" class="btn btn-secondary btn-sm" type="button">发送文本</button>
+        <span class="novnc-shortcut-note">也可以直接点击画面后用键盘输入</span>
+      </section>
+
+      <section class="novnc-screen-card">
+        <div class="novnc-screen-toolbar">
+          <span class="novnc-window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="novnc-screen-title">远程验证画面</span>
+          <span class="novnc-screen-sub" id="novnc-screen-status">正在连接…</span>
+          <span class="novnc-screen-tools">
+            <button id="btn-novnc-fullscreen" class="novnc-screen-tool" type="button">全屏</button>
+            <button id="btn-novnc-copy" class="novnc-screen-tool" type="button">复制入口</button>
+            <button id="btn-novnc-restart" class="novnc-screen-tool" type="button">重启浏览器</button>
+            <button id="btn-novnc-close" class="novnc-screen-tool novnc-screen-tool-danger" type="button">关闭会话</button>
+          </span>
+        </div>
+        <div class="novnc-stage" id="novnc-stage">
+          <div class="novnc-welcome" id="novnc-welcome">
+            <div class="novnc-welcome-icon" aria-hidden="true">
+              <svg class="icon-svg icon-svg-lg" width="26" height="26" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m9 8 4 2.5L9 13z"/></svg>
+            </div>
+            <h2 id="novnc-welcome-title">正在准备你的隔离浏览器</h2>
+            <p id="novnc-welcome-text">首次打开需要几秒启动 Chromium。每个人、每个订单都会使用独立的会话、Cookie 和显示画面。</p>
+            <div class="novnc-welcome-steps">
+              <span>1. 在画面中打开验证页面</span>
+              <span>2. 手动完成登录 / 人机验证 / 付款验证</span>
+              <span>3. 完成后返回订单页查看自动结果</span>
+            </div>
+          </div>
+          <iframe
+            id="novnc-frame"
+            class="novnc-frame hidden"
+            title="隔离 Chromium 远程浏览器"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            allowfullscreen></iframe>
+        </div>
+      </section>
+
+      <p class="novnc-safety-note">
+        <svg class="icon-svg icon-svg-sm" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span>支持直接点击上方验证画面中的任意按钮或输入框；如发卡行通过手机 App 弹窗确认，在手机确认后点击「我已完成验证 · 继续执行」返回订单页。每个成员、每个订单的浏览器 Cookie 与画面互相隔离。</span>
+      </p>
+    </main>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script src="/assets/novnc.js?v=1.2.0"></script>
+</body>
+</html>

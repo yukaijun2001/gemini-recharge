@@ -22,20 +22,23 @@ export function attachCloudLoginWsProxy(httpServer, { redeemService, upstream, d
   httpServer.__cdkCloudLoginWsAttached = true;
 
   httpServer.on('upgrade', (req, clientSocket, head) => {
-    const session = db ? getSessionFromRequest(req, db) : null;
-    if (db && !session) {
-      return rejectUpgrade(clientSocket, 401, 'Unauthorized');
-    }
     let url;
     try {
       url = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
-      return rejectUpgrade(clientSocket, 400, 'Bad Request');
+      return;
     }
 
     const match = /^\/ws\/public\/orders\/([A-Za-z0-9_-]{6,64})\/cloud-login$/.exec(url.pathname);
     if (!match) {
-      return rejectUpgrade(clientSocket, 404, 'Not Found');
+      // Other upgrade handlers (for example noVNC) own their own paths.
+      return;
+    }
+    req.__cdkCloudLoginWsHandled = true;
+
+    const session = db ? getSessionFromRequest(req, db) : null;
+    if (db && !session) {
+      return rejectUpgrade(clientSocket, 401, 'Unauthorized');
     }
 
     const orderNo = match[1];

@@ -73,6 +73,16 @@ docker compose up -d --build
 - 个人直用工作台（未登录自动跳 `/admin`）：`http://你的域名或IP:10007/gemini`
 - 管理后台：`http://你的域名或IP:10007/admin`（强烈建议登录后立即开启 2FA）
 
+### noVNC 人工验证浏览器
+
+当充值流程遇到人机验证 / 发卡行 3DS 需要人工操作时，可通过站点内置的 noVNC 远程浏览器直接接管完成验证（默认地址 `http://你的域名或IP:10007/novnc`）：
+
+- 入口：`/novnc?scope=workspace`（个人工作台浏览器）、`/novnc?scope=order:<订单号>`（订单验证工作台）；在订单页与工作台也可直接打开。
+- 隔离：每个成员、每个订单独立 Chromium profile / Cookie / 显示器 / VNC 密码；会话接口与 WebSocket 升级均校验登录态与归属，成员互相不可见、不可输入。
+- 端口：宿主机只开放 `10007`，noVNC 容器的 `6080` 仅在 Docker 内网暴露，全部经 `cdk-portal` 反向代理并鉴权。
+- 资源回收：空闲 30 分钟、最长 4 小时自动销毁；默认全站并发 4、单成员最多 2 个（可用 `NOVNC_MAX_SESSIONS` / `NOVNC_MAX_SESSIONS_PER_OWNER` / `NOVNC_IDLE_SECONDS` 覆盖）。
+- 说明：noVNC 是独立的人工浏览器工作台，用于代填验证码、点击验证等操作；其浏览器内登录态不会自动同步回上游 API 任务，"我已完成验证"仅关闭工作台返回工作台，后续进度仍需在上游订单页确认。
+
 ### Git 一键部署 / 更新
 
 项目根目录的 `deploy.sh` 会拉取仓库最新源码，保留已有 `.env`、`data/` 和 Compose 覆盖配置，执行 `docker compose up -d --build`，并等待 `/health` 通过。它不会写入业务环境配置；首次部署后直接访问 `/admin` 通过前端初始化向导创建管理员并完成全部环境配置。
