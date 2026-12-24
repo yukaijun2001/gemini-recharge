@@ -113,7 +113,7 @@ export function validateCardInput(input) {
 /**
  * 解析批量导入文本：
  * 每行支持：卡号|MM/YY|CVV|持卡人|国家|最大次数|分组|备注
- * 也支持：卡号|MM|YY|CVV|... 或逗号 / 制表符分隔
+ * 也支持：卡号 MM/YY CVV（空格分隔）、卡号|MM|YY|CVV|... 或逗号 / 制表符分隔
  */
 export function parseBatchCards(rawText, defaults = {}) {
   const lines = String(rawText || '').split(/\r?\n/);
@@ -122,7 +122,9 @@ export function parseBatchCards(rawText, defaults = {}) {
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx].trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
-    const parts = line.split(/[|,\t]+/).map((s) => s.trim());
+    const parts = /[|,\t]/.test(line)
+      ? line.split(/[|,\t]+/).map((s) => s.trim())
+      : line.split(/\s+/);
     let number = parts[0] || '';
     let exp = parts[1] || '';
     let cvv = parts[2] || '';

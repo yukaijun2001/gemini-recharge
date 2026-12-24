@@ -1366,8 +1366,8 @@ $('btn-open-card-batch').addEventListener('click', () => {
           <span class="muted" id="card-sheet-status">支持拖拽或选择 Excel (.xlsx) / CSV 表格，仅自动提取「卡号、有效期、安全码」</span>
         </div>
       </div>
-      <label class="span-2">每行一张卡（支持 <code>卡号|MM/YY|CVV</code> 或上传上方表格自动提取；固定一卡一用，使用 1 次自动禁用）
-        <textarea id="card-batch-text" name="text" class="input mono" rows="8" placeholder="4111111111111111|08/29|123"></textarea>
+      <label class="span-2">每行一张卡（支持空格分隔 <code>卡号 MM/YY CVV</code>、<code>卡号|MM/YY|CVV</code> 或上传上方表格自动提取；固定一卡一用，使用 1 次自动禁用）
+        <textarea id="card-batch-text" name="text" class="input mono" rows="8" placeholder="5583252337582861 10/29 890"></textarea>
       </label>
       <div class="span-2"><button class="btn btn-primary full" type="submit">校验并批量入库</button></div>
     </form>

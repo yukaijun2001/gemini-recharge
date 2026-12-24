@@ -6,6 +6,7 @@ import path from 'node:path';
 import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 import { createPortalApp } from '../src/server.js';
+import { parseBatchCards } from '../src/utils/card.js';
 
 function createDb() {
   return {
@@ -549,6 +550,56 @@ test('bulk card deletion removes selected unique IDs and reports missing IDs', (
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('batch card parser supports space-delimited card number, expiry, and CVV', () => {
+  const parsed = parseBatchCards([
+    '5583252337582861 12/34 890',
+    '4111111111111111|12/34|123|LI BAI|US|1|vip|note',
+    '4242424242424242 12 34 456',
+    '4242424242424242 missing-cvv'
+  ].join('\n'));
+
+  assert.equal(parsed.items.length, 3);
+  assert.equal(parsed.errors.length, 1);
+  assert.deepEqual(parsed.items.map((card) => ({
+    number: card.number,
+    exp: card.exp,
+    cvv: card.cvv,
+    holder: card.holder,
+    country: card.country,
+    groupTag: card.groupTag,
+    note: card.note
+  })), [
+    {
+      number: '5583252337582861',
+      exp: '12/34',
+      cvv: '890',
+      holder: '',
+      country: 'ANY',
+      groupTag: 'default',
+      note: ''
+    },
+    {
+      number: '4111111111111111',
+      exp: '12/34',
+      cvv: '123',
+      holder: 'LI BAI',
+      country: 'US',
+      groupTag: 'vip',
+      note: 'note'
+    },
+    {
+      number: '4242424242424242',
+      exp: '12/34',
+      cvv: '456',
+      holder: '',
+      country: 'ANY',
+      groupTag: 'default',
+      note: ''
+    }
+  ]);
+  assert.equal(parsed.errors[0].line, 4);
 });
 
 test('member 3DS actions are recorded as user operations instead of admin operations', async () => {
