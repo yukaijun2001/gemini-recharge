@@ -247,7 +247,7 @@ export function classifyUpstreamOrder(upstreamOrder) {
     return {
       state: 'RUNNING',
       stage: 'AWAITING_3DS',
-      label: '发卡行触发 3DS 安全验证，请联系客服进行人工验证订阅付款',
+      label: '发卡行触发 3DS 安全验证，请打开人工验证工作台完成付款验证',
       threeDs: upstreamOrder.threeDs || null
     };
   }
@@ -1754,7 +1754,7 @@ export class RedeemService {
         if (r.status) o.upstreamStatus = r.status;
         if (String(r.status || '').toUpperCase() === 'AWAITING_3DS') {
           o.stage = 'AWAITING_3DS';
-          o.stageLabel = '发卡行触发 3DS 安全验证，请联系客服进行人工验证订阅付款';
+          o.stageLabel = '发卡行触发 3DS 安全验证，请打开人工验证工作台完成付款验证';
           o.threeDs = r.threeDs || o.threeDs || null;
         } else if (o.stage === 'AWAITING_3DS') {
           o.threeDs = r.threeDs || null;
@@ -1782,7 +1782,7 @@ export class RedeemService {
     };
   }
 
-  async submitOrderThreeDsAction(orderId, payload = {}, { adminUsername = 'admin' } = {}) {
+  async submitOrderThreeDsAction(orderId, payload = {}, { actorName = '', actorRole = 'member', adminUsername = '' } = {}) {
     const order = this.db.getOrder(orderId);
     if (!order) return { ok: false, status: 404, error: 'ORDER_NOT_FOUND', message: '订单不存在' };
     if (!order.upstreamOrderId) {
@@ -1812,13 +1812,18 @@ export class RedeemService {
       refresh: '刷新验证画面',
       cancel: '取消 3DS 验证'
     };
+    const isAdmin = actorRole === 'admin';
+    const operatorName = String(actorName || adminUsername || (isAdmin ? '管理员' : '订单用户'))
+      .replace(/[\r\n]+/g, ' ')
+      .trim()
+      .slice(0, 80) || (isAdmin ? '管理员' : '订单用户');
     const updated = this.db.updateOrder(order.id, (o) => {
       if (r.threeDs) o.threeDs = r.threeDs;
       if (action !== 'refresh') {
         o.events.push({
           at: new Date().toISOString(),
-          stage: 'ADMIN_3DS',
-          detail: `管理员 ${adminUsername} 执行人工 3DS：${actionNames[action] || action}`
+          stage: isAdmin ? 'ADMIN_3DS' : 'USER_3DS',
+          detail: `${isAdmin ? '管理员' : '订单用户'} ${operatorName} 执行人工 3DS：${actionNames[action] || action}`
         });
       }
     });
@@ -1931,9 +1936,9 @@ export class RedeemService {
     const isFailed3ds = order.status === 'FAILED' && /3DS/i.test(`${order.errorCode || ''} ${order.errorMessage || ''}`);
     const lockedRegion = order.lockedRegion || order.regionConfirm?.lockedRegion || null;
     const threeDsNotice = isAwaiting3ds
-      ? '发卡行触发 3DS 安全验证，请联系客服并提供您的订单号进行人工验证以完成订阅付款。'
+      ? '发卡行触发 3DS 安全验证，请直接打开人工验证工作台，按画面提示完成验证。'
       : isFailed3ds
-        ? '该订单触发发卡行 3DS 安全验证且未能自动完成，请联系客服并提供订单号协助人工验证订阅付款。'
+        ? '该订单触发发卡行 3DS 安全验证且未能自动完成，订单所属用户可打开人工验证工作台继续处理，管理员也可协助。'
         : null;
     const regionConfirmNotice = isAwaitingRegion
       ? `检测到您的 Google 账号支付资料已锁定在 ${lockedRegion || '其他地区'}（与下单地区 ${order.countryCode} 不一致），Google 仅允许在该锁定地区继续提交订阅。当前订单已暂存卡单并通知管理员后台审核，请耐心等待或联系客服确认。`

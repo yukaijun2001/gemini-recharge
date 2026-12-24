@@ -242,7 +242,7 @@ function updateSurfaceUi() {
   $('novnc-url-row')?.classList.toggle('hidden', is3ds);
   $('novnc-3ds-controls')?.classList.toggle('hidden', !is3ds || !canOperate || !awaiting3ds);
   $('novnc-3ds-readonly')?.classList.toggle('hidden', !is3ds || canOperate || !awaiting3ds);
-  // 3DS 模式下这些按钮会直接驱动上游验证动作，只对可操作的管理员开放。
+  // 3DS 模式下这些按钮会直接驱动上游验证动作，仅在当前订单可操作且处于等待阶段时展示。
   const operatorOnly = is3ds && (!canOperate || !awaiting3ds);
   $('btn-novnc-open')?.classList.toggle('hidden', operatorOnly);
   $('btn-novnc-done')?.classList.toggle('hidden', operatorOnly);
@@ -264,7 +264,7 @@ function updateSurfaceUi() {
   const safety = $('novnc-safety-text');
   if (safety) {
     safety.textContent = is3ds
-      ? '画面由上游实时同步发卡行 3DS 验证页。管理员可直接点击画面中的按钮/输入框，或在下方提交短信验证码；完成后点击「已完成验证 · 继续订阅」。如需独立浏览器，可点击工具栏的「切换到独立浏览器」。'
+      ? '画面由上游实时同步发卡行 3DS 验证页。你可以直接点击画面中的按钮/输入框，或在下方提交短信验证码；完成后点击「已完成验证 · 继续订阅」。如需独立浏览器，可点击工具栏的「切换到独立浏览器」。'
       : '支持直接点击上方验证画面中的任意按钮或输入框；如发卡行通过手机 App 弹窗确认，在手机确认后点击「我已完成验证 · 继续执行」返回订单页。每个成员、每个订单的浏览器 Cookie 与画面互相隔离。';
   }
 
@@ -567,8 +567,8 @@ async function refreshThreeDs(forceShot = false) {
     if (forceShot || (td.hasScreenshot && (shotVer === null || shotVer !== state.threeDsShotVer))) {
       await loadThreeDsShot(forceShot);
     }
-    setStatus(state.canOperate3ds ? '3DS 实时画面 · 等待操作' : '3DS 实时画面 · 只读', 'pill-warn');
-    setConnectionHint(state.canOperate3ds ? '可直接点击画面或输入验证码' : '等待管理员完成 3DS 验证');
+    setStatus(state.canOperate3ds ? '3DS 实时画面 · 等待操作' : '3DS 实时画面 · 无操作权限', 'pill-warn');
+    setConnectionHint(state.canOperate3ds ? '可直接点击画面或输入验证码' : '当前登录账号无权操作该订单');
     updateSurfaceUi();
   } catch (error) {
     console.error('[novnc] refreshThreeDs failed:', error);
@@ -581,7 +581,7 @@ async function refreshThreeDs(forceShot = false) {
 async function sendThreeDsAction(payload, okMsg) {
   if (state.threeDsBusy || state.busy) return;
   if (!state.canOperate3ds) {
-    toast('3DS 验证需由管理员人工完成，请将订单号发给管理员', 'bad');
+    toast('当前登录账号无权操作该订单的 3DS 验证', 'bad');
     return;
   }
   state.threeDsBusy = true;
@@ -611,7 +611,7 @@ function handleThreeDsScreenClick(ev) {
   const wrap = $('novnc-3ds-wrap');
   if (!img || !wrap || !state.threeDsHasShot) return;
   if (!state.canOperate3ds) {
-    toast('3DS 验证需由管理员人工完成，请将订单号发给管理员', 'bad');
+    toast('当前登录账号无权操作该订单的 3DS 验证', 'bad');
     return;
   }
   const rect = img.getBoundingClientRect();
@@ -653,7 +653,7 @@ function applyOrderView(order) {
     state.orderTerminal = true;
     stopOrderPolling();
     stopThreeDsPolling();
-    setTitle('订单未能完成', '订单已结束。你仍然可以使用下方隔离浏览器手动处理验证，或返回工作台联系管理员。');
+    setTitle('订单未能完成', '订单已结束。你仍然可以使用下方隔离浏览器手动处理验证，或返回工作台查看订单详情。');
     setPrompt(order.errorMessage || stageLabel || '订单已结束');
     setCountdown('订单已结束', 'is-bad');
     setConnectionHint('订单已结束');
@@ -676,7 +676,7 @@ function applyOrderView(order) {
     }
     setTitle(
       '发卡行触发 3DS 安全验证',
-      '发卡行触发 3DS 安全验证，下方已实时同步上游验证页面；管理员可直接点击画面或输入验证码完成验证。'
+      '发卡行触发 3DS 安全验证，下方已实时同步上游验证页面；你可以直接点击画面或输入验证码完成验证。'
     );
     setPrompt(order.threeDsNotice || stageLabel || '请在弹出的验证页面中完成发卡行 3DS 验证。');
     if (state.orderDeadline) updateCountdown();
@@ -819,7 +819,7 @@ $('btn-novnc-done').addEventListener('click', () => {
 $('btn-novnc-cancel').addEventListener('click', () => {
   if (state.surface === '3ds') {
     if (!state.canOperate3ds) {
-      toast('3DS 验证需由管理员人工完成，请将订单号发给管理员', 'bad');
+      toast('当前登录账号无权操作该订单的 3DS 验证', 'bad');
       return;
     }
     if (!confirm('确认取消本次 3DS 验证？取消后该订单将结束。')) return;

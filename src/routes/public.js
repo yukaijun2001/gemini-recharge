@@ -332,7 +332,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       order: redeemService.publicOrderView(r.order, { maskEmailField: false }),
       upstreamStatus: r.upstreamStatus,
       threeDs: r.threeDs,
-      canOperate: req.user.role === 'admin'
+      canOperate: true
     });
   });
 
@@ -362,11 +362,9 @@ export function mountPublicRoutes({ app, db, redeemService }) {
   app.post('/api/public/orders/:orderNo/3ds/action', requireAuth, threeDsActionLimiter, express.json({ limit: '16kb' }), async (req, res) => {
     const order = findOwnedOrder(req, req.params.orderNo);
     if (!order) return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', message: '3DS 验证需由管理员人工完成，请将订单号发给管理员' });
-    }
     const r = await redeemService.submitOrderThreeDsAction(order.id, req.body ?? {}, {
-      adminUsername: req.user.name || 'admin'
+      actorName: req.user.displayName || req.user.name || req.user.username || '订单用户',
+      actorRole: req.user.role === 'admin' ? 'admin' : 'member'
     });
     if (!r.ok) return res.status(r.status || 502).json(r);
     return res.json({

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
+import { createPortalApp } from '../src/server.js';
 
 function createDb() {
   return {
@@ -546,6 +547,139 @@ test('bulk card deletion removes selected unique IDs and reports missing IDs', (
     assert.deepEqual(db.listCards().map((card) => card.id), [third.card.id]);
     assert.equal(db.getCardStats().total, 1);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('member 3DS actions are recorded as user operations instead of admin operations', async () => {
+  const order = {
+    id: 'ord_3ds',
+    upstreamOrderId: 'up_3ds',
+    events: [],
+    threeDs: null
+  };
+  let updatedOrder = null;
+  const db = {
+    getOrder(id) {
+      return id === order.id ? order : null;
+    },
+    updateOrder(_id, updater) {
+      updatedOrder = structuredClone(order);
+      updater(updatedOrder);
+      updatedOrder.events = updatedOrder.events || [];
+      return updatedOrder;
+    }
+  };
+  const service = new RedeemService({
+    db,
+    upstream: {
+      async submitOrderThreeDsAction() {
+        return { ok: true, action: { action: 'click_continue' }, threeDs: { hasScreenshot: true } };
+      }
+    },
+    telegram: {}
+  });
+  service.syncOrderStatus = async () => ({ ok: true });
+
+  const result = await service.submitOrderThreeDsAction(
+    order.id,
+    { action: 'click_continue' },
+    { actorName: 'Alice', actorRole: 'member' }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(updatedOrder.events[0].stage, 'USER_3DS');
+  assert.equal(updatedOrder.events[0].detail, '订单用户 Alice 执行人工 3DS：点击验证继续');
+});
+
+test('logged-in members can operate their own 3DS order but cannot operate another member order', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-3ds-member-access-'));
+  const originalAdminPass = process.env.ADMIN_PASS;
+  delete process.env.ADMIN_PASS;
+  const app = createPortalApp({ dataDir: dir });
+  const db = app.portal.db;
+  db.state.admin = {
+    username: 'admin',
+    totpEnabled: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  db.state.users = [
+    { id: 'usr_alice', name: 'Alice', enabled: true, createdAt: new Date().toISOString() },
+    { id: 'usr_bob', name: 'Bob', enabled: true, createdAt: new Date().toISOString() }
+  ];
+  db.state.orders = [{
+    id: 'ord_alice_3ds',
+    orderNo: 'GM20261221000001',
+    ownerId: 'usr_alice',
+    ownerName: 'Alice',
+    status: 'RUNNING',
+    stage: 'AWAITING_3DS',
+    upstreamOrderId: 'up_alice_3ds',
+    planName: 'Gemini Plus',
+    countryCode: 'US',
+    email: 'alice@example.org',
+    events: [],
+    createdAt: new Date().toISOString()
+  }];
+  db.save();
+
+  const aliceSession = db.createSession({ userId: 'usr_alice', role: 'member' });
+  const bobSession = db.createSession({ userId: 'usr_bob', role: 'member' });
+  let capturedActor = null;
+  app.portal.redeemService.getOrderThreeDs = async (id) => ({
+    ok: true,
+    order: db.getOrder(id),
+    upstreamStatus: 'AWAITING_3DS',
+    threeDs: { prompt: 'Enter OTP' }
+  });
+  app.portal.redeemService.submitOrderThreeDsAction = async (id, payload, actor) => {
+    capturedActor = actor;
+    return {
+      ok: true,
+      order: db.getOrder(id),
+      action: payload.action,
+      threeDs: { hasScreenshot: true }
+    };
+  };
+
+  const server = await new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const orderPath = '/api/public/orders/GM20261221000001/3ds';
+  const headersFor = (session) => ({
+    Cookie: `cdk_admin_sid=${session.token}`,
+    'Content-Type': 'application/json'
+  });
+  try {
+    const ownStatus = await fetch(`${base}${orderPath}`, { headers: headersFor(aliceSession) });
+    assert.equal(ownStatus.status, 200);
+    assert.equal((await ownStatus.json()).canOperate, true);
+
+    const ownAction = await fetch(`${base}${orderPath}/action`, {
+      method: 'POST',
+      headers: headersFor(aliceSession),
+      body: JSON.stringify({ action: 'submit_code', code: '123456' })
+    });
+    assert.equal(ownAction.status, 200);
+    assert.deepEqual(capturedActor, { actorName: 'Alice', actorRole: 'member' });
+
+    const otherStatus = await fetch(`${base}${orderPath}`, { headers: headersFor(bobSession) });
+    assert.equal(otherStatus.status, 404);
+    const otherAction = await fetch(`${base}${orderPath}/action`, {
+      method: 'POST',
+      headers: headersFor(bobSession),
+      body: JSON.stringify({ action: 'continue' })
+    });
+    assert.equal(otherAction.status, 404);
+
+    const anonymousStatus = await fetch(`${base}${orderPath}`);
+    assert.equal(anonymousStatus.status, 401);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (originalAdminPass === undefined) delete process.env.ADMIN_PASS;
+    else process.env.ADMIN_PASS = originalAdminPass;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

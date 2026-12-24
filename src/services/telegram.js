@@ -222,7 +222,7 @@ export class TelegramNotifier {
       `套餐：${escapeHtml(order.planName)}`,
       `账号：<code>${escapeHtml(order.email || '-')}</code>`,
       `地区：${escapeHtml(order.countryCode)} · 卡片：<code>${escapeHtml(order.cardMasked || '-')}</code>`,
-      '请尽快登录管理后台「开通订单」点击【人工 3DS 验证】完成发卡行验证并继续订阅付款。'
+      '订单所属用户可从订单页直接打开人工验证工作台完成验证；管理员也可登录管理后台协助处理。'
     ];
     if (order.ownerName) lines.splice(2, 0, `成员：<code>${escapeHtml(order.ownerName)}</code>`);
     if (order.cdkCode) lines.splice(2, 0, `CDK：<code>${escapeHtml(order.cdkCode)}</code>`);

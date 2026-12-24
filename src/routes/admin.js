@@ -544,7 +544,8 @@ export function mountAdminRoutes({
 
   app.post('/api/admin/orders/:id/3ds/action', requireAdmin, express.json({ limit: '16kb' }), async (req, res) => {
     const r = await redeemService.submitOrderThreeDsAction(req.params.id, req.body ?? {}, {
-      adminUsername: req.admin?.username || 'admin'
+      actorName: req.admin?.username || 'admin',
+      actorRole: 'admin'
     });
     if (!r.ok) return res.status(r.status || 502).json(r);
     return res.json({

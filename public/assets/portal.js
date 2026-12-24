@@ -304,14 +304,14 @@ function renderOrderCard(order) {
       ${isAwaiting3ds ? `
         <div class="notice-bar is-warn" style="margin-bottom:12px;">
           <div class="three-ds-support-head">
-            <span class="notice-tag">需客服人工 3DS 验证</span>
-            <strong>发卡行触发 3DS 安全验证，请联系客服进行人工验证订阅付款</strong>
+            <span class="notice-tag">需人工 3DS 验证</span>
+            <strong>发卡行触发 3DS 安全验证，请直接打开人工验证工作台完成操作</strong>
           </div>
-          <div>${esc(order.threeDsNotice || '请将下方订单号发给客服，客服在后台完成发卡行 3DS 人工验证后，系统会自动继续完成订阅付款，本页面将实时更新结果。')}</div>
+          <div>${esc(order.threeDsNotice || '点击下方“打开人工验证工作台”，按画面提示完成发卡行验证；完成后系统会自动继续订阅付款，本页面将实时更新结果。')}</div>
           <div class="three-ds-support-actions">
-            <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
             <a class="btn btn-primary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证工作台</a>
-            ${support ? `<a class="btn btn-primary btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">立即联系客服 (${esc(support.raw)})</a>` : '<span class="muted">请通过购卡渠道或页面底部联系方式联系客服处理</span>'}
+            <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
+            ${support ? `<a class="btn btn-ghost btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">需要协助？联系客服 (${esc(support.raw)})</a>` : ''}
           </div>
         </div>
       ` : ''}
@@ -324,11 +324,9 @@ function renderOrderCard(order) {
           </div>
           ${is3dsFailed ? `
             <div class="three-ds-support-actions">
+              <a class="btn btn-primary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证工作台</a>
               <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
-              <a class="btn btn-secondary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证工作台</a>
-              ${state.user?.role === 'admin'
-                ? '<a class="btn btn-primary btn-sm" href="/admin">前往管理后台处理</a>'
-                : '<span class="muted">请复制上方订单号联系管理员协助验证</span>'}
+              ${support ? `<a class="btn btn-ghost btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">需要协助？联系客服 (${esc(support.raw)})</a>` : ''}
             </div>
           ` : ''}
         </div>
