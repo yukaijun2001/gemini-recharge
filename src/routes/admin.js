@@ -393,6 +393,32 @@ export function mountAdminRoutes({
     });
   });
 
+  app.post('/api/admin/cards/batch-delete', requireAdmin, express.json({ limit: '256kb' }), (req, res) => {
+    const ids = req.body?.ids;
+    if (!Array.isArray(ids) || !ids.length) {
+      return res.status(400).json({
+        ok: false,
+        error: 'CARD_IDS_REQUIRED',
+        message: '请先选择要删除的卡片'
+      });
+    }
+    const r = db.deleteCards(ids);
+    if (r.error) {
+      return res.status(r.error === 'CARD_IDS_REQUIRED' ? 400 : 500).json({
+        ok: false,
+        error: r.error,
+        message: r.error === 'CARD_IDS_REQUIRED' ? '请先选择要删除的卡片' : '批量删除卡片失败'
+      });
+    }
+    return res.json({
+      ok: true,
+      deletedCount: r.deletedCount,
+      deletedIds: r.deletedIds,
+      missingIds: r.missingIds,
+      stats: db.getCardStats()
+    });
+  });
+
   app.post('/api/admin/cards/parse-sheet', requireAdmin, express.raw({ type: '*/*', limit: '10mb' }), (req, res) => {
     const rawHeader = String(req.get('x-sheet-filename') || '').trim();
     let filename = 'cards.xlsx';
@@ -413,6 +439,23 @@ export function mountAdminRoutes({
       lines: parsed.lines,
       errors: parsed.errors
     });
+  });
+
+  app.get('/api/admin/cards/:id/reveal', requireAdmin, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('Pragma', 'no-cache');
+    const r = db.getCardSecret(req.params.id);
+    if (r.error === 'CARD_NOT_FOUND') {
+      return res.status(404).json({ ok: false, error: r.error, message: '卡片不存在或已被删除' });
+    }
+    if (r.error) {
+      return res.status(500).json({
+        ok: false,
+        error: r.error,
+        message: '卡片敏感信息无法读取，请检查主密钥配置后重试'
+      });
+    }
+    return res.json({ ok: true, card: r.card });
   });
 
   app.patch('/api/admin/cards/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {

@@ -363,10 +363,18 @@
             <input id="card-filter-group" class="input input-sm" style="max-width:130px;" placeholder="分组标签">
             <input id="card-filter-q" class="input input-sm" placeholder="搜索 BIN / 尾号 / 备注">
             <button class="btn btn-ghost btn-sm" id="btn-load-cards" type="button">筛选</button>
+            <button class="btn btn-danger btn-sm card-batch-delete-btn" id="btn-batch-delete-cards" type="button" disabled>
+              批量删除 <span id="card-selected-count">0</span>
+            </button>
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>脱敏卡号</th><th>有效期</th><th>适用国家</th><th>分组</th><th>已用 / 上限</th><th>冷却(秒)</th><th>状态 / 备注</th><th>操作</th></tr></thead>
+              <thead><tr>
+                <th class="card-select-cell">
+                  <input id="card-select-all" class="card-select-checkbox" type="checkbox" aria-label="选择当前列表的全部卡片" disabled>
+                </th>
+                <th>脱敏卡号（点击复制完整信息）</th><th>有效期</th><th>适用国家</th><th>分组</th><th>已用 / 上限</th><th>冷却(秒)</th><th>状态 / 备注</th><th>操作</th>
+              </tr></thead>
               <tbody id="cards-body"></tbody>
             </table>
           </div>

@@ -2037,6 +2037,51 @@ export class PortalDb {
     return { ok: true };
   }
 
+  deleteCards(ids) {
+    const uniqueIds = [...new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )];
+    if (!uniqueIds.length) return { error: 'CARD_IDS_REQUIRED' };
+
+    const selected = new Set(uniqueIds);
+    const deleted = new Set();
+    this.state.cards = this.state.cards.filter((card) => {
+      if (!selected.has(card.id)) return true;
+      deleted.add(card.id);
+      return false;
+    });
+    const deletedIds = uniqueIds.filter((id) => deleted.has(id));
+    const missingIds = uniqueIds.filter((id) => !deleted.has(id));
+    if (deletedIds.length) this.save();
+
+    return {
+      ok: true,
+      deletedCount: deletedIds.length,
+      deletedIds,
+      missingIds
+    };
+  }
+
+  getCardSecret(id) {
+    const card = this.state.cards.find((c) => c.id === id);
+    if (!card) return { error: 'CARD_NOT_FOUND' };
+
+    const number = decryptSecret(card.numberEnc, this.masterKey);
+    const cvv = decryptSecret(card.cvvEnc, this.masterKey);
+    if (!number || !cvv) return { error: 'CARD_SECRET_UNAVAILABLE' };
+
+    return {
+      card: {
+        id: card.id,
+        number,
+        exp: card.exp,
+        cvv
+      }
+    };
+  }
+
   /**
    * 原子挑选并占用一张可用卡，生成完整上游 card payload（缺少账单字段时按目标国家自动生成）
    */

@@ -6,6 +6,7 @@ const appState = {
   plans: [],
   countries: [],
   cards: [],
+  selectedCardIds: new Set(),
   orders: [],
   users: [],
   settings: null
@@ -1148,6 +1149,27 @@ function openCountryModal(existing = null) {
 $('btn-open-country-modal').addEventListener('click', () => openCountryModal(null));
 
 // ---------- 6. Card Pool ----------
+function renderCardsSelection() {
+  const selected = appState.selectedCardIds;
+  document.querySelectorAll('#cards-body [data-card-select]').forEach((checkbox) => {
+    const isSelected = selected.has(checkbox.dataset.cardSelect);
+    checkbox.checked = isSelected;
+    checkbox.closest('tr')?.classList.toggle('is-selected', isSelected);
+  });
+
+  const total = appState.cards.length;
+  const selectedCount = selected.size;
+  const selectAll = $('card-select-all');
+  if (selectAll) {
+    selectAll.disabled = total === 0;
+    selectAll.checked = total > 0 && selectedCount === total;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < total;
+  }
+
+  $('card-selected-count').textContent = String(selectedCount);
+  $('btn-batch-delete-cards').disabled = selectedCount === 0;
+}
+
 async function loadCards() {
   try {
     const qs = new URLSearchParams({
@@ -1158,6 +1180,8 @@ async function loadCards() {
     });
     const res = await api(`/api/admin/cards?${qs}`);
     appState.cards = res.cards || [];
+    const visibleIds = new Set(appState.cards.map((card) => card.id));
+    appState.selectedCardIds = new Set([...appState.selectedCardIds].filter((id) => visibleIds.has(id)));
     const st = res.stats || {};
     $('cards-stats').innerHTML = [
       { label: '卡池总数', val: st.total || 0 },
@@ -1176,8 +1200,10 @@ async function loadCards() {
             : (Number(c.usedCount || 0) >= 1
               ? `<button class="btn btn-secondary btn-xs" data-card-reset="${esc(c.id)}">重置并启用</button>`
               : `<button class="btn btn-secondary btn-xs" data-card-status="${esc(c.id)}" data-next="active">启用</button>`);
-          return `<tr>
-          <td class="mono"><strong>${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}</strong></td>
+          const isSelected = appState.selectedCardIds.has(c.id);
+          return `<tr class="${isSelected ? 'is-selected' : ''}">
+          <td class="card-select-cell"><input class="card-select-checkbox" type="checkbox" data-card-select="${esc(c.id)}" aria-label="选择卡片 ${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}" ${isSelected ? 'checked' : ''}></td>
+          <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" title="点击复制完整卡号、有效期和 CVV" aria-label="复制 ${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)} 的完整信息"><strong>${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}</strong><svg class="icon-svg icon-svg-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></td>
           <td class="mono">${esc(c.exp)}</td>
           <td class="mono">${esc(c.country)}</td>
           <td class="mono">${esc(c.groupTag)}</td>
@@ -1190,13 +1216,40 @@ async function loadCards() {
           </td>
         </tr>`;
         }).join('')
-      : '<tr><td colspan="8" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
+      : '<tr><td colspan="9" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
+    renderCardsSelection();
   } catch (err) {
     toast(err.message, 'bad');
   }
 }
 
 $('btn-load-cards').addEventListener('click', loadCards);
+
+$('btn-batch-delete-cards').addEventListener('click', async () => {
+  const ids = [...appState.selectedCardIds];
+  if (!ids.length) return;
+  if (!confirm(`确认永久删除选中的 ${ids.length} 张卡片？删除后卡号、CVV 等信息将无法恢复。`)) return;
+
+  const btn = $('btn-batch-delete-cards');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/admin/cards/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids })
+    });
+    appState.selectedCardIds.clear();
+    if (res.deletedCount > 0) {
+      const missingHint = res.missingIds?.length ? `，另有 ${res.missingIds.length} 张已不存在` : '';
+      toast(`已永久删除 ${res.deletedCount} 张卡片${missingHint}`, 'ok');
+    } else {
+      toast('选中的卡片已不存在，列表已刷新', 'info');
+    }
+    await loadCards();
+  } catch (err) {
+    toast(err.message, 'bad');
+    renderCardsSelection();
+  }
+});
 
 $('btn-open-card-modal').addEventListener('click', () => {
   const cOpts = '<option value="ANY">ANY（全国家通用）</option>'
@@ -1494,11 +1547,51 @@ function generateRandomAccessCode() {
   return `MEM-${out.slice(0, 5)}-${out.slice(5, 10)}`;
 }
 
-function copyTextWithToast(text, label = '内容') {
-  if (!text) return;
-  navigator.clipboard?.writeText(text)
-    .then(() => toast(`${label}已复制到剪贴板`, 'ok'))
-    .catch(() => toast('复制失败，请手动选中复制', 'bad'));
+function fallbackCopyText(text) {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+  document.body.appendChild(textarea);
+
+  const selection = document.getSelection?.();
+  const ranges = [];
+  if (selection) {
+    for (let i = 0; i < selection.rangeCount; i += 1) ranges.push(selection.getRangeAt(i));
+  }
+
+  textarea.focus({ preventScroll: true });
+  textarea.select();
+  textarea.setSelectionRange(0, textarea.value.length);
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  textarea.remove();
+
+  if (selection) {
+    selection.removeAllRanges();
+    ranges.forEach((range) => selection.addRange(range));
+  }
+  return copied;
+}
+
+async function copyTextWithToast(text, label = '内容') {
+  if (!text) return false;
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+  if (!copied) copied = fallbackCopyText(text);
+  toast(copied ? `${label}已复制到剪贴板` : '复制失败，请手动选中复制', copied ? 'ok' : 'bad');
+  return copied;
 }
 
 function showAccessCodeModal({ name, accessCode, quotaTotal = 0, quotaDaily = 0, isReset = false }) {
@@ -2097,6 +2190,25 @@ $('btn-logout-all')?.addEventListener('click', async () => {
 $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
 
+document.addEventListener('change', (e) => {
+  const selectAll = e.target.closest('#card-select-all');
+  if (selectAll) {
+    appState.selectedCardIds.clear();
+    if (selectAll.checked) {
+      appState.cards.forEach((card) => appState.selectedCardIds.add(card.id));
+    }
+    renderCardsSelection();
+    return;
+  }
+
+  const rowCheckbox = e.target.closest('[data-card-select]');
+  if (!rowCheckbox) return;
+  const id = rowCheckbox.dataset.cardSelect;
+  if (rowCheckbox.checked) appState.selectedCardIds.add(id);
+  else appState.selectedCardIds.delete(id);
+  renderCardsSelection();
+});
+
 document.addEventListener('click', async (e) => {
   const planEdit = e.target.closest('[data-plan-edit]');
   if (planEdit) {
@@ -2131,6 +2243,33 @@ document.addEventListener('click', async (e) => {
       toast('国家地区已删除', 'ok');
       loadCountries();
     } catch (err) { toast(err.message, 'bad'); }
+    return;
+  }
+
+  const cardCopy = e.target.closest('[data-card-copy]');
+  if (cardCopy) {
+    const id = cardCopy.dataset.cardCopy;
+    const originalTitle = cardCopy.title;
+    cardCopy.disabled = true;
+    cardCopy.setAttribute('aria-busy', 'true');
+    cardCopy.title = '正在读取完整卡片信息…';
+    try {
+      const res = await api(`/api/admin/cards/${encodeURIComponent(id)}/reveal`);
+      const card = res.card || {};
+      if (!card.number || !card.exp || !card.cvv) {
+        throw new Error('卡片完整信息不完整，无法复制');
+      }
+      await copyTextWithToast(
+        `卡号：${card.number}\n有效期：${card.exp}\nCVV：${card.cvv}`,
+        '完整卡片信息'
+      );
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      cardCopy.disabled = false;
+      cardCopy.removeAttribute('aria-busy');
+      cardCopy.title = originalTitle;
+    }
     return;
   }
 

@@ -487,3 +487,65 @@ test('failed cards are immediately eligible again while manual per-card cooldown
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('card secrets stay out of public listings and are available only through explicit lookup', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-card-secret-'));
+  try {
+    const db = new PortalDb({ dataDir: dir });
+    const added = db.addCard({
+      number: '4111111111111111',
+      exp: '12/34',
+      cvv: '123',
+      holder: 'CARD TEST',
+      country: 'US'
+    });
+    assert.ok(added.card, JSON.stringify(added));
+
+    const publicCards = db.listCards();
+    assert.equal(publicCards.length, 1);
+    assert.equal('numberEnc' in publicCards[0], false);
+    assert.equal('cvvEnc' in publicCards[0], false);
+    assert.equal(JSON.stringify(publicCards).includes('4111111111111111'), false);
+
+    assert.deepEqual(db.getCardSecret(added.card.id), {
+      card: {
+        id: added.card.id,
+        number: '4111111111111111',
+        exp: '12/34',
+        cvv: '123'
+      }
+    });
+    assert.deepEqual(db.getCardSecret('card_missing'), { error: 'CARD_NOT_FOUND' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bulk card deletion removes selected unique IDs and reports missing IDs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-card-delete-'));
+  try {
+    const db = new PortalDb({ dataDir: dir });
+    const first = db.addCard({ number: '4111111111111111', exp: '12/34', cvv: '123', country: 'US' });
+    const second = db.addCard({ number: '4242424242424242', exp: '12/34', cvv: '456', country: 'US' });
+    const third = db.addCard({ number: '4000056655665556', exp: '12/34', cvv: '789', country: 'US' });
+    assert.ok(first.card && second.card && third.card);
+
+    assert.deepEqual(db.deleteCards([]), { error: 'CARD_IDS_REQUIRED' });
+    const result = db.deleteCards([
+      first.card.id,
+      second.card.id,
+      second.card.id,
+      'card_missing'
+    ]);
+    assert.deepEqual(result, {
+      ok: true,
+      deletedCount: 2,
+      deletedIds: [first.card.id, second.card.id],
+      missingIds: ['card_missing']
+    });
+    assert.deepEqual(db.listCards().map((card) => card.id), [third.card.id]);
+    assert.equal(db.getCardStats().total, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
