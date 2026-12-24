@@ -134,6 +134,16 @@ function upstreamOrderHasBoundCard(upstreamOrder) {
   return stage === 'SUBSCRIBE' || stage.startsWith('SUBSCRIBE_') || stage === 'CARD_BOUND';
 }
 
+function upstreamOrderHasCharge(upstreamOrder) {
+  if (!upstreamOrder) return false;
+  const submitted = upstreamOrder.outcome?.chargeSubmitted
+    ?? upstreamOrder.chargeSubmitted
+    ?? upstreamOrder.worker?.result?.chargeSubmitted;
+  if (submitted === true) return true;
+  const amount = Number(upstreamOrder.payment_amount ?? upstreamOrder.paymentAmount);
+  return Number.isFinite(amount) && amount > 0;
+}
+
 export function classifyUpstreamOrder(upstreamOrder) {
   if (!upstreamOrder) return { state: 'RUNNING', stage: 'POLLING', label: '等待上游同步状态' };
   const st = String(upstreamOrder.status || '').toUpperCase();
@@ -180,9 +190,14 @@ export function classifyUpstreamOrder(upstreamOrder) {
     const cleanDetail = sanitizeCustomerReason(rawDetail) || '开通失败';
     const cardBound = upstreamOrderHasBoundCard(upstreamOrder);
     const boundPending = st === 'SUBSCRIPTION_PENDING';
-    const reason = cardBound && !/^卡片已绑定/.test(cleanDetail)
-      ? `卡片已绑定但订阅未完成：${cleanDetail}`
-      : cleanDetail;
+    const chargeSubmitted = upstreamOrderHasCharge(upstreamOrder);
+    const declined = isPaymentDeclineError(upstreamOrder, cleanDetail);
+    let reason = cleanDetail;
+    if (cardBound && chargeSubmitted) {
+      reason = `已发起扣款但订阅未完成：${cleanDetail}`;
+    } else if (cardBound && !declined) {
+      reason = `订阅未完成（本次未扣款，卡片保持可用）：${cleanDetail}`;
+    }
     return {
       state: 'FAILED',
       stage: 'FAILED',
@@ -190,6 +205,8 @@ export function classifyUpstreamOrder(upstreamOrder) {
       errorCode: upstreamOrder.outcome?.code || outcomeTag || subErr || 'ORDER_FAILED',
       errorMessage: reason,
       cardBound,
+      chargeSubmitted,
+      cardConsumed: cardBound && chargeSubmitted,
       retryable: boundPending,
       lockedRegion
     };
@@ -1538,12 +1555,12 @@ export class RedeemService {
     }
 
     const declined = isPaymentDeclineError(upstreamOrder, classified.errorMessage);
-    const cardBound = Boolean(classified.cardBound) || upstreamOrderHasBoundCard(upstreamOrder);
+    const chargeSubmitted = Boolean(classified.chargeSubmitted) || upstreamOrderHasCharge(upstreamOrder);
     if (order.cardId) {
       this.db.finalizeCardUsage(order.cardId, {
         succeeded: false,
-        consumed: cardBound,
-        declined: cardBound ? false : declined,
+        consumed: chargeSubmitted,
+        declined,
         errorNote: classified.errorMessage || classified.errorCode
       });
     }

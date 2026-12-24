@@ -375,6 +375,32 @@ export function resolveExpressTrustProxy(raw) {
   return normalized;
 }
 
+// 修复旧版本误伤：订阅页未找到套餐且未发生扣款时，不应把单次卡标记为已消费。
+export function recoverUnchargedPlanFailureCards(state, ts = nowIso()) {
+  let recovered = 0;
+  const cardsById = new Map((Array.isArray(state?.cards) ? state.cards : []).map((c) => [c.id, c]));
+  for (const order of Array.isArray(state?.orders) ? state.orders : []) {
+    if (order?.status !== 'FAILED' || order?.cardDeclined || !order?.cardId) continue;
+    const paidAmount = Number(order.paymentAmount ?? order.payment_amount);
+    if (Number.isFinite(paidAmount) && paidAmount > 0) continue;
+    const message = String(order.errorMessage || '');
+    if (!message.startsWith('卡片已绑定但订阅未完成') || !message.includes('未找到目标订阅套餐')) continue;
+    const card = cardsById.get(order.cardId);
+    if (!card || card.status !== 'disabled' || Number(card.usedCount || 0) !== 1) continue;
+    if (!String(card.lastError || '').startsWith('卡片已绑定但订阅未完成')) continue;
+    const cardAt = new Date(card.updatedAt || '').getTime();
+    const orderAt = new Date(order.finishedAt || order.updatedAt || '').getTime();
+    if (!Number.isFinite(cardAt) || !Number.isFinite(orderAt) || Math.abs(cardAt - orderAt) > 10_000) continue;
+    card.usedCount = 0;
+    card.inUseCount = 0;
+    card.status = 'active';
+    card.lastError = '';
+    card.updatedAt = ts;
+    recovered += 1;
+  }
+  return recovered;
+}
+
 function resolveAdminSessionTtlMs(rawHours) {
   const raw = Number(rawHours);
   const hours = Number.isFinite(raw) && raw > 0 ? Math.min(168, Math.max(1, raw)) : 12;
@@ -571,6 +597,9 @@ export class PortalDb {
         c.updatedAt = ts;
         changed = true;
       }
+    }
+    if (recoverUnchargedPlanFailureCards(this.state, ts) > 0) {
+      changed = true;
     }
     if (!Array.isArray(this.state.users)) {
       this.state.users = [];
@@ -2067,7 +2096,7 @@ export class PortalDb {
     const card = this.state.cards.find((c) => c.id === cardId);
     if (!card) return;
     card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
-    // consumed: 卡片已绑定到 Google 账号但订阅未最终成功。虽然订单失败，卡片仍不可再次分配。
+    // consumed: 已发起或完成真实扣款，即使订阅最终失败也不能再次分配。
     const isConsumed = Boolean(succeeded || consumed);
     const shouldDecline = Boolean(declined && this.state.settings.autoDeclineCardOnPaymentDeclined);
     if (isConsumed) {
@@ -2079,7 +2108,7 @@ export class PortalDb {
       card.lastError = errorNote || '上游反馈银行卡拒付/余额不足';
     } else if (isConsumed && card.usedCount >= 1) {
       card.status = 'disabled';
-      card.lastError = succeeded ? '' : (errorNote || '卡片已绑定但订阅未完成');
+      card.lastError = succeeded ? '' : (errorNote || '已发起扣款但订阅未完成');
     }
     card.updatedAt = nowIso();
     this.save();

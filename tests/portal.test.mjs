@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
-import { PortalDb } from '../src/store/db.js';
+import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 
 function createDb() {
   return {
@@ -172,7 +172,7 @@ test('submission handles an upstream session that died while polling', async () 
   assert.equal(stored.submitting, false);
 });
 
-test('bound-card subscription failures keep the card consumed and explain the state', () => {
+test('uncharged subscription failures release the card and explain the state', () => {
   const classified = classifyUpstreamOrder({
     status: 'SUBSCRIPTION_PENDING',
     worker: {
@@ -185,15 +185,27 @@ test('bound-card subscription failures keep the card consumed and explain the st
   });
   assert.equal(classified.state, 'FAILED');
   assert.equal(classified.cardBound, true);
+  assert.equal(classified.chargeSubmitted, false);
+  assert.equal(classified.cardConsumed, false);
   assert.equal(classified.retryable, true);
-  assert.match(classified.errorMessage, /^卡片已绑定但订阅未完成：/);
+  assert.match(classified.errorMessage, /^订阅未完成（本次未扣款，卡片保持可用）：/);
 
   const postBindFailed = classifyUpstreamOrder({
     status: 'FAILED',
     worker: { stage: 'SUBSCRIBE', result: { detail: '目标套餐不存在' } }
   });
   assert.equal(postBindFailed.cardBound, true);
-  assert.match(postBindFailed.errorMessage, /^卡片已绑定但订阅未完成：/);
+  assert.equal(postBindFailed.cardConsumed, false);
+  assert.match(postBindFailed.errorMessage, /^订阅未完成（本次未扣款，卡片保持可用）：/);
+
+  const chargeSubmitted = classifyUpstreamOrder({
+    status: 'FAILED',
+    worker: { stage: 'SUBSCRIBE', result: { detail: '扣款待确认，未收到订阅生效回执' } },
+    outcome: { code: 'SUBSCRIBE_UNCONFIRMED', chargeSubmitted: true }
+  });
+  assert.equal(chargeSubmitted.chargeSubmitted, true);
+  assert.equal(chargeSubmitted.cardConsumed, true);
+  assert.match(chargeSubmitted.errorMessage, /^已发起扣款但订阅未完成：/);
 
   const preBindFailed = classifyUpstreamOrder({
     status: 'FAILED',
@@ -203,30 +215,86 @@ test('bound-card subscription failures keep the card consumed and explain the st
   assert.equal(preBindFailed.errorMessage, '登录失败');
 });
 
-test('finalizeCardUsage never returns an already-bound, single-use card to the pool', () => {
+test('finalizeCardUsage only consumes a card when a charge was submitted', () => {
   const db = {
     state: {
       settings: { autoDeclineCardOnPaymentDeclined: true },
-      cards: [{
-        id: 'card_bound',
-        status: 'active',
-        inUseCount: 1,
-        usedCount: 0,
-        maxUses: 1,
-        lastError: ''
-      }]
+      cards: [
+        {
+          id: 'card_uncharged',
+          status: 'active',
+          inUseCount: 1,
+          usedCount: 0,
+          maxUses: 1,
+          lastError: ''
+        },
+        {
+          id: 'card_charged',
+          status: 'active',
+          inUseCount: 1,
+          usedCount: 0,
+          maxUses: 1,
+          lastError: ''
+        }
+      ]
     },
     save() {}
   };
-  PortalDb.prototype.finalizeCardUsage.call(db, 'card_bound', {
+  PortalDb.prototype.finalizeCardUsage.call(db, 'card_uncharged', {
+    succeeded: false,
+    consumed: false,
+    declined: false,
+    errorNote: '订阅未完成（本次未扣款）'
+  });
+  const uncharged = db.state.cards[0];
+  assert.equal(uncharged.inUseCount, 0);
+  assert.equal(uncharged.usedCount, 0);
+  assert.equal(uncharged.status, 'active');
+
+  PortalDb.prototype.finalizeCardUsage.call(db, 'card_charged', {
     succeeded: false,
     consumed: true,
     declined: false,
-    errorNote: '卡片已绑定但订阅未完成'
+    errorNote: '已发起扣款但订阅未完成'
   });
-  const card = db.state.cards[0];
-  assert.equal(card.inUseCount, 0);
-  assert.equal(card.usedCount, 1);
-  assert.equal(card.status, 'disabled');
-  assert.equal(card.lastError, '卡片已绑定但订阅未完成');
+  const charged = db.state.cards[1];
+  assert.equal(charged.inUseCount, 0);
+  assert.equal(charged.usedCount, 1);
+  assert.equal(charged.status, 'disabled');
+  assert.equal(charged.lastError, '已发起扣款但订阅未完成');
+});
+
+test('startup repair restores cards disabled by the old uncharged plan-failure bug', () => {
+  const state = {
+    cards: [{
+      id: 'card_1',
+      status: 'disabled',
+      inUseCount: 0,
+      usedCount: 1,
+      maxUses: 1,
+      lastError: '卡片已绑定但订阅未完成：当前账号页面未找到目标订阅套餐',
+      updatedAt: '2026-12-24T06:08:04.000Z'
+    }],
+    orders: [{
+      id: 'ord_1',
+      status: 'FAILED',
+      cardId: 'card_1',
+      cardDeclined: false,
+      paymentAmount: null,
+      errorMessage: '卡片已绑定但订阅未完成：当前账号页面未找到目标订阅套餐（可能已开通该套餐、不符合套餐年付条件或当前地区不支持）',
+      finishedAt: '2026-12-24T06:08:03.000Z'
+    }]
+  };
+  assert.equal(recoverUnchargedPlanFailureCards(state, '2026-12-24T06:20:00.000Z'), 1);
+  assert.equal(state.cards[0].status, 'active');
+  assert.equal(state.cards[0].usedCount, 0);
+  assert.equal(state.cards[0].lastError, '');
+
+  const manuallyChanged = structuredClone(state);
+  manuallyChanged.cards[0].status = 'disabled';
+  manuallyChanged.cards[0].usedCount = 1;
+  manuallyChanged.cards[0].lastError = '卡片已绑定但订阅未完成：当前账号页面未找到目标订阅套餐';
+  manuallyChanged.cards[0].updatedAt = '2026-12-24T06:10:00.000Z';
+  assert.equal(recoverUnchargedPlanFailureCards(manuallyChanged), 0);
+  assert.equal(manuallyChanged.cards[0].status, 'disabled');
 });
