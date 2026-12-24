@@ -10,6 +10,25 @@ const FAKE_EMAIL_DOMAINS = new Set([
 ]);
 
 const DEFAULT_MAX_EMAIL_FAILURES = 5;
+// 上游会话位（session slot）有效期 30 分钟，过期后需要重新申请并重新推送账号
+const SLOT_TTL_MS = 30 * 60 * 1000;
+const SLOT_DEAD_UPSTREAM_ERRORS = new Set(['SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'SESSION_TOKEN_INVALID']);
+
+function normalizeSlotExpiresAt(value, fallbackMs) {
+  if (value === null || value === undefined || value === '') return fallbackMs;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 0 && value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+  }
+  const text = String(value).trim();
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const numeric = Number(text);
+    if (Number.isFinite(numeric)) {
+      return numeric > 0 && numeric < 1e12 ? Math.round(numeric * 1000) : Math.round(numeric);
+    }
+  }
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : fallbackMs;
+}
 
 export function maskCdkCode(code) {
   const s = String(code || '').trim().toUpperCase();
@@ -485,7 +504,7 @@ export class RedeemService {
   }
 
   // 2. 为本次开通申请会话位（给前端插件一键推送或手动粘贴 Cookie）
-  async createRedeemSlot({ planId = '', ownerId = 'admin', sessionId = '' } = {}) {
+  async createRedeemSlot({ planId = '', ownerId = 'admin', sessionId = '', forceNew = false } = {}) {
     const cleanPlanId = String(planId || '').trim();
     const cleanOwnerId = String(ownerId || 'admin').trim() || 'admin';
     const cleanSessionId = String(sessionId || '').trim();
@@ -498,13 +517,18 @@ export class RedeemService {
         return { ok: false, error: 'PLAN_SLOT_NOT_NEEDED', message: 'ChatGPT 套餐无需申请 Google 扩展会话位' };
       }
     }
-    // 仅清理当前用户同一登录会话下同套餐旧的未提交槽位，严格避免多人或多设备互删会话槽
+    const nowMs = Date.now();
+    // 仅清理当前用户同一登录会话下同套餐旧的未提交槽位，严格避免多人或多设备互删会话槽；
+    // 已经完成授权的会话位直接复用，避免多标签页 / 重复进入时互相覆盖导致「已就绪却提示过期」。
     for (const [existingId, existingSlot] of this.slots.entries()) {
       const sameOwner = (existingSlot.ownerId || 'admin') === cleanOwnerId;
       const sameSession = !cleanSessionId || !existingSlot.sessionId || existingSlot.sessionId === cleanSessionId;
-      if (!existingSlot.submitting && sameOwner && sameSession && (!cleanPlanId || existingSlot.planId === cleanPlanId)) {
-        this.slots.delete(existingId);
+      const samePlan = !cleanPlanId || existingSlot.planId === cleanPlanId;
+      if (existingSlot.submitting || !sameOwner || !sameSession || !samePlan) continue;
+      if (!forceNew && existingSlot.expiresAt > nowMs && existingSlot.hasSession) {
+        return { ok: true, reused: true, slot: this._slotClientView(existingSlot, { includeSecret: true }) };
       }
+      this.slots.delete(existingId);
     }
     const upstreamSlot = await this.upstream.createSessionSlot();
     if (!upstreamSlot.ok) {
@@ -521,25 +545,36 @@ export class RedeemService {
       pushUrl: upstreamSlot.pushUrl,
       email: null,
       hasSession: false,
-      expiresAt: upstreamSlot.expiresAt || (Date.now() + 30 * 60 * 1000)
+      expiresAt: normalizeSlotExpiresAt(upstreamSlot.expiresAt, Date.now() + SLOT_TTL_MS)
     };
     this.slots.set(localSlotId, slotRecord);
     return {
       ok: true,
-      slot: {
-        id: localSlotId,
-        sessionId: slotRecord.upstreamSessionId,
-        sessionToken: slotRecord.upstreamSessionToken,
-        expiresAt: slotRecord.expiresAt
-      }
+      slot: this._slotClientView(slotRecord, { includeSecret: true })
     };
+  }
+
+  _slotClientView(slot, { includeSecret = false } = {}) {
+    const view = {
+      id: slot.id,
+      expiresAt: slot.expiresAt,
+      remainingSec: Math.max(0, Math.ceil((slot.expiresAt - Date.now()) / 1000)),
+      hasSession: Boolean(slot.hasSession),
+      email: slot.email || null
+    };
+    if (includeSecret) {
+      view.sessionId = slot.upstreamSessionId;
+      view.sessionToken = slot.upstreamSessionToken;
+    }
+    return view;
   }
 
   // 3. 手动粘贴 Cookie 写入会话位
   async uploadManualCookies({ slotId, ownerId = 'admin', email, rawCookies }) {
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
-      return { ok: false, error: 'SLOT_EXPIRED', message: '当前授权会话已过期，请刷新页面重新开始' };
+      if (slot) this.slots.delete(slotId);
+      return { ok: false, error: 'SLOT_EXPIRED', message: '当前授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
       return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权操作他人的授权会话，请刷新页面重新开始' };
@@ -579,14 +614,18 @@ export class RedeemService {
   // 4. 查询会话位是否已收到扩展推送
   async getSlotStatus(slotId, { ownerId = null } = {}) {
     const slot = this.slots.get(slotId);
-    if (!slot || slot.expiresAt <= Date.now()) {
-      return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期' };
+    if (!slot) {
+      return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期，请重新授权 Google 账号' };
+    }
+    if (slot.expiresAt <= Date.now()) {
+      this.slots.delete(slotId);
+      return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
       return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权查询他人的授权会话' };
     }
     if (slot.hasSession) {
-      return { ok: true, hasSession: true, email: slot.email };
+      return { ok: true, ...this._slotClientView(slot) };
     }
     if (slot.upstreamSessionId) {
       const st = await this.upstream.getSessionStatus({
@@ -594,15 +633,20 @@ export class RedeemService {
         sessionToken: slot.upstreamSessionToken
       });
       if (!st.ok) {
+        const upstreamError = String(st.error || '').toUpperCase();
+        if ([404, 410].includes(Number(st.status)) || SLOT_DEAD_UPSTREAM_ERRORS.has(upstreamError)) {
+          this.slots.delete(slotId);
+          return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已失效（会话位过期或已被消费），请重新授权 Google 账号' };
+        }
         return { ok: false, error: st.error, message: st.detail || '查询会话状态失败' };
       }
       if (st.data?.hasSession || st.session?.hasSession || st.session?.email) {
         slot.hasSession = true;
         slot.email = st.session?.email || null;
       }
-      return { ok: true, hasSession: slot.hasSession, email: slot.email };
+      return { ok: true, ...this._slotClientView(slot) };
     }
-    return { ok: true, hasSession: false, email: null };
+    return { ok: true, ...this._slotClientView(slot) };
   }
 
   // 5. 提交开通单（个人直用模式，无需 CDK）：支持 Gemini（新购/升级年付/升级Ultra，兼容插件/Cookie 与云端免插件直登）与 ChatGPT 订阅
@@ -672,7 +716,8 @@ export class RedeemService {
 
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
-      return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期，请重新授权 Google 账号' };
+      if (slot) this.slots.delete(slotId);
+      return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if ((slot.ownerId || 'admin') !== actor.id) {
       return { ok: false, error: 'SLOT_FORBIDDEN', message: '无权使用他人的授权会话，请刷新页面重新授权' };
@@ -688,7 +733,11 @@ export class RedeemService {
     try {
       // 若前端扩展刚推完，最后再同步一次会话状态确认
       if (!slot.hasSession) {
-        await this.getSlotStatus(slotId, { ownerId: actor.id });
+        const sync = await this.getSlotStatus(slotId, { ownerId: actor.id });
+        if (!sync.ok && sync.error === 'SLOT_EXPIRED') {
+          slot.submitting = false;
+          return { ok: false, error: 'SLOT_EXPIRED', message: sync.message };
+        }
       }
       if (!slot.hasSession) {
         slot.submitting = false;

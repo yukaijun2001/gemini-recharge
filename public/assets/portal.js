@@ -14,6 +14,10 @@ const state = {
   recentOrders: [],
   orderPollTimer: null,
   slotPollTimer: null,
+  slotTtlTimer: null,
+  slotExpiresAt: 0,
+  slotExpired: false,
+  slotRecovering: false,
   extConnected: false,
   extInfo: null,
   extPending: new Map(),
@@ -77,7 +81,10 @@ async function api(url, opts = {}) {
     throw new Error(data.message || '请先登录后再使用');
   }
   if (!res.ok) {
-    throw new Error(data.message || data.error || `请求失败 (${res.status})`);
+    const err = new Error(data.message || data.error || `请求失败 (${res.status})`);
+    err.status = res.status;
+    err.code = data.error || '';
+    throw err;
   }
   return data;
 }
@@ -175,6 +182,11 @@ function switchView(view) {
 }
 
 function setStep(stepNum) {
+  if (stepNum !== 2) {
+    stopSlotPolling();
+    stopSlotTtlTimer();
+    $('session-slot-ttl')?.classList.add('hidden');
+  }
   [1, 2, 3].forEach((n) => {
     const el = document.querySelector(`.step[data-step="${n}"]`);
     el.classList.toggle('active', n === stepNum);
@@ -607,14 +619,12 @@ function selectPlan(planId, { keepStep = false } = {}) {
     : '下一步：授权 Google 账号 →';
   renderPlanGroups(state.allPlans);
   if (!keepStep) {
-    stopSlotPolling();
-    state.slot = null;
-    state.sessionEmail = null;
+    resetSlotUi();
     setStep(1);
   }
 }
 
-async function enterStep2() {
+async function enterStep2({ forceNew = false } = {}) {
   if (!state.selectedPlan) {
     toast('请先选择要开通的订阅套餐', 'bad');
     return;
@@ -628,9 +638,7 @@ async function enterStep2() {
   $('s2-country').textContent = state.selectedCountry;
 
   if (isGpt) {
-    stopSlotPolling();
-    state.slot = null;
-    state.sessionEmail = null;
+    resetSlotUi();
     $('gemini-upgrade-box')?.classList.add('hidden');
     $('gemini-auth-wrap')?.classList.add('hidden');
     $('gpt-auth-wrap')?.classList.remove('hidden');
@@ -672,19 +680,9 @@ async function enterStep2() {
   try {
     const res = await api('/api/public/session/slot', {
       method: 'POST',
-      body: JSON.stringify({ planId: plan.id })
+      body: JSON.stringify({ planId: plan.id, ...(forceNew ? { forceNew: true } : {}) })
     });
-    state.slot = res.slot;
-    state.sessionEmail = null;
-    $('session-ready-bar').classList.add('hidden');
-
-    if (res.slot.sessionId && res.slot.sessionToken) {
-      // 把本次专属会话位写入当前兑换站地址栏，方便在扩展弹窗点击推送时自动匹配并回焦本站（不暴露上游地址）
-      try {
-        history.replaceState(null, '', `${location.pathname}?s=${encodeURIComponent(res.slot.sessionId)}&t=${encodeURIComponent(res.slot.sessionToken)}`);
-      } catch { /* ignore */ }
-      startSlotPolling();
-    }
+    applySlotAllocation(res.slot);
 
     if (state.cloudLogin?.enabled) {
       refreshCloudLoginStatus();
@@ -693,9 +691,7 @@ async function enterStep2() {
   } catch (err) {
     if (state.cloudLogin?.enabled) {
       // 即使上游会话位暂时不可用，仍允许切换到云端免插件直登模式
-      state.slot = null;
-      state.sessionEmail = null;
-      $('session-ready-bar').classList.add('hidden');
+      resetSlotUi();
       switchAuthMode('cloud');
       refreshCloudLoginStatus();
       setStep(2);
@@ -1062,37 +1058,148 @@ function stopSlotPolling() {
   }
 }
 
+function stopSlotTtlTimer() {
+  if (state.slotTtlTimer) {
+    clearInterval(state.slotTtlTimer);
+    state.slotTtlTimer = null;
+  }
+}
+
+function isSlotExpiredError(err) {
+  return Boolean(err) && (err.status === 410 || err.code === 'SLOT_EXPIRED');
+}
+
+function resetSlotUi() {
+  stopSlotPolling();
+  stopSlotTtlTimer();
+  state.slot = null;
+  state.slotExpiresAt = 0;
+  state.slotExpired = false;
+  state.sessionEmail = null;
+  $('session-ready-bar')?.classList.add('hidden');
+  $('session-expired-bar')?.classList.add('hidden');
+  $('session-slot-ttl')?.classList.add('hidden');
+}
+
+function applySlotAllocation(slot) {
+  stopSlotPolling();
+  stopSlotTtlTimer();
+  state.slot = slot;
+  const hasRemaining = Number.isFinite(Number(slot?.remainingSec));
+  const remainSec = hasRemaining
+    ? Math.max(0, Number(slot.remainingSec))
+    : Math.max(0, Math.round((Number(slot?.expiresAt || 0) - Date.now()) / 1000));
+  state.slotExpiresAt = Date.now() + remainSec * 1000;
+  state.slotExpired = false;
+  state.sessionEmail = null;
+  $('session-ready-bar')?.classList.add('hidden');
+  $('session-expired-bar')?.classList.add('hidden');
+  if (slot?.sessionId && slot?.sessionToken) {
+    // 把本次专属会话位写入当前兑换站地址栏，方便在扩展弹窗点击推送时自动匹配并回焦本站（不暴露上游地址）
+    try {
+      history.replaceState(null, '', `${location.pathname}?s=${encodeURIComponent(slot.sessionId)}&t=${encodeURIComponent(slot.sessionToken)}`);
+    } catch { /* ignore */ }
+    startSlotPolling();
+    startSlotTtlTimer();
+    if (slot.hasSession) markSessionReady(slot.email || '已同步 Google 会话', { silent: true });
+  } else {
+    $('session-slot-ttl')?.classList.add('hidden');
+  }
+}
+
+function refreshSlotRemaining(payload) {
+  if (payload && Number.isFinite(Number(payload.remainingSec))) {
+    state.slotExpiresAt = Date.now() + Math.max(0, Number(payload.remainingSec)) * 1000;
+  }
+  renderSlotTtl();
+}
+
+function renderSlotTtl() {
+  const el = $('session-slot-ttl');
+  if (!el) return;
+  if (!state.slot || state.slotExpired || !state.slotExpiresAt) {
+    el.classList.add('hidden');
+    return;
+  }
+  const leftSec = Math.max(0, Math.ceil((state.slotExpiresAt - Date.now()) / 1000));
+  el.classList.remove('hidden');
+  el.className = `pill ${leftSec <= 120 ? 'pill-warn' : 'pill-muted'}`;
+  el.textContent = `会话位剩余 ${String(Math.floor(leftSec / 60)).padStart(2, '0')}:${String(leftSec % 60).padStart(2, '0')}`;
+  if (leftSec <= 0) handleSlotExpired();
+}
+
+function startSlotTtlTimer() {
+  stopSlotTtlTimer();
+  renderSlotTtl();
+  state.slotTtlTimer = setInterval(renderSlotTtl, 1000);
+}
+
+function handleSlotExpired() {
+  if (!state.slot || state.slotExpired) return;
+  if ($('panel-step-2')?.classList.contains('hidden')) return;
+  state.slotExpired = true;
+  stopSlotPolling();
+  stopSlotTtlTimer();
+  state.sessionEmail = null;
+  $('session-ready-bar')?.classList.add('hidden');
+  $('session-slot-ttl')?.classList.add('hidden');
+  $('session-expired-bar')?.classList.remove('hidden');
+  toast('授权会话已过期（会话位有效期 30 分钟），请重新推送 Google 账号', 'bad');
+}
+
+async function reallocateSlot({ quiet = false } = {}) {
+  if (state.slotRecovering) return false;
+  state.slotRecovering = true;
+  try {
+    await enterStep2({ forceNew: true });
+    const ok = Boolean(state.slot && !state.slotExpired);
+    if (ok && !quiet) toast('已分配新的会话位，请用插件重新推送 Google 账号后再提交', 'ok');
+    return ok;
+  } finally {
+    state.slotRecovering = false;
+  }
+}
+
 function startSlotPolling() {
   stopSlotPolling();
   const pollOnce = async () => {
-    if (!state.slot || state.sessionEmail) return;
+    if (!state.slot || state.slotExpired) return;
     try {
       const res = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
-      if (res.hasSession) {
+      if (!state.slot || state.slotExpired) return;
+      refreshSlotRemaining(res);
+      if (res.hasSession && !state.sessionEmail) {
         markSessionReady(res.email || '已同步 Google 会话');
       }
-    } catch { /* ignore transient */ }
+    } catch (err) {
+      if (isSlotExpiredError(err)) handleSlotExpired();
+      /* 其他网络抖动忽略，下一轮重试 */
+    }
   };
   state.slotPollTimer = setInterval(pollOnce, 2500);
   // 从扩展弹窗推送完切回本标签页时立即查一次，零延迟感知授权成功
   if (!window.__gpFocusPollBound) {
     window.__gpFocusPollBound = true;
     window.addEventListener('focus', () => {
-      if (state.slot && !state.sessionEmail) {
+      if (state.slot && !state.slotExpired && !$('panel-step-2')?.classList.contains('hidden')) {
         api(`/api/public/session/${encodeURIComponent(state.slot.id)}`)
-          .then((res) => { if (res?.hasSession) markSessionReady(res.email || '已同步 Google 会话'); })
-          .catch(() => {});
+          .then((res) => {
+            if (!state.slot || state.slotExpired) return;
+            refreshSlotRemaining(res);
+            if (res?.hasSession && !state.sessionEmail) markSessionReady(res.email || '已同步 Google 会话');
+          })
+          .catch((err) => { if (isSlotExpiredError(err)) handleSlotExpired(); });
       }
     });
   }
 }
 
-function markSessionReady(email) {
-  stopSlotPolling();
+function markSessionReady(email, { silent = false } = {}) {
   state.sessionEmail = email;
   $('ready-email').textContent = email;
   $('session-ready-bar').classList.remove('hidden');
-  toast(`账号 ${email} 授权成功！点击「立即开通订阅」继续`, 'ok');
+  $('session-expired-bar')?.classList.add('hidden');
+  if (!silent) toast(`账号 ${email} 授权成功！点击「立即开通订阅」继续`, 'ok');
 }
 
 async function handleExtSync(email, btn) {
@@ -1108,6 +1215,7 @@ async function handleExtSync(email, btn) {
     }, 25000);
     if (pushed?.ok) {
       const st = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
+      refreshSlotRemaining(st);
       if (st.hasSession) {
         markSessionReady(st.email || email);
       } else {
@@ -1124,7 +1232,8 @@ async function handleExtSync(email, btn) {
       );
     }
   } catch (err) {
-    toast(err.message, 'bad');
+    if (isSlotExpiredError(err)) handleSlotExpired();
+    else toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
     btn.textContent = '一键授权此账号';
@@ -1144,9 +1253,11 @@ async function handleManualCookies() {
       method: 'POST',
       body: JSON.stringify({ email, rawCookies })
     });
+    refreshSlotRemaining(res);
     markSessionReady(res.email);
   } catch (err) {
-    toast(err.message, 'bad');
+    if (isSlotExpiredError(err)) handleSlotExpired();
+    else toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
     btn.textContent = '校验并绑定账号会话';
@@ -1188,7 +1299,13 @@ async function handleSubmitRedeem() {
     toast('订单已提交，正在为您自动开通订阅', 'ok');
     showLiveOrder(res.order);
   } catch (err) {
-    toast(err.message, 'bad');
+    if (isSlotExpiredError(err)) {
+      handleSlotExpired();
+      // 用户此刻有明确提交意图：立即换一个新会话位，只需再用插件推送一次账号即可重新提交
+      await reallocateSlot();
+    } else {
+      toast(err.message, 'bad');
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = '立即开通订阅';
@@ -1239,6 +1356,13 @@ function stopOrderPolling() {
 
 function showLiveOrder(order) {
   stopSlotPolling();
+  stopSlotTtlTimer();
+  state.slot = null;
+  state.slotExpired = true;
+  state.sessionEmail = null;
+  $('session-slot-ttl')?.classList.add('hidden');
+  $('session-expired-bar')?.classList.add('hidden');
+  $('session-ready-bar')?.classList.add('hidden');
   state.activeOrder = order;
   setStep(3);
   $('live-order-box').innerHTML = renderOrderCard(order);
@@ -1389,14 +1513,20 @@ $('btn-check-ext-slot')?.addEventListener('click', async () => {
   if (!state.slot) return toast('会话位未初始化', 'bad');
   try {
     const res = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
+    refreshSlotRemaining(res);
     if (res.hasSession) {
       markSessionReady(res.email || '已同步 Google 会话');
     } else {
       toast('暂未收到插件推送，请点开浏览器右上角扩展点击「推送选中账号」', 'bad');
     }
   } catch (err) {
-    toast(err.message, 'bad');
+    if (isSlotExpiredError(err)) handleSlotExpired();
+    else toast(err.message, 'bad');
   }
+});
+$('btn-realloc-slot')?.addEventListener('click', async () => {
+  if (state.slotRecovering) return;
+  await reallocateSlot();
 });
 $('btn-push-manual-cookies').addEventListener('click', handleManualCookies);
 $('btn-submit-redeem').addEventListener('click', handleSubmitRedeem);
@@ -1438,12 +1568,9 @@ $('btn-refresh-order').addEventListener('click', async () => {
 });
 $('btn-new-redeem').addEventListener('click', () => {
   stopOrderPolling();
-  stopSlotPolling();
+  resetSlotUi();
   closeCloudLoginModal({ disconnect: true, clearSession: true });
-  state.slot = null;
-  state.sessionEmail = null;
   state.activeOrder = null;
-  $('session-ready-bar')?.classList.add('hidden');
   setStep(1);
 });
 $('btn-lookup').addEventListener('click', handleLookup);

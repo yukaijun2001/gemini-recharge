@@ -193,10 +193,12 @@ export function mountPublicRoutes({ app, db, redeemService }) {
 
   app.post('/api/public/session/slot', requireAuth, slotLimiter, express.json({ limit: '8kb' }), async (req, res) => {
     const planId = String(req.body?.planId || '').trim();
+    const forceNew = req.body?.forceNew === true;
     const result = await redeemService.createRedeemSlot({
       planId,
       ownerId: req.user.id,
-      sessionId: req.sessionId
+      sessionId: req.sessionId,
+      forceNew
     });
     if (!result.ok) {
       return res.status(result.error === 'UPSTREAM_UNREACHABLE' ? 502 : 400).json(result);

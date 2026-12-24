@@ -6,7 +6,7 @@
   <title>Google AI 个人订阅开通台</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/tokens.css?v=1.4.0">
-  <link rel="stylesheet" href="/assets/portal.css?v=1.4.0">
+  <link rel="stylesheet" href="/assets/portal.css?v=1.4.1">
 </head>
 <body>
   <!-- Mobile Sticky Header (<1024px, LeiBox Style) -->
@@ -260,9 +260,13 @@
                   <p class="muted" id="ext-card-desc">请先在 Chrome / Edge 安装并启用配套插件，登录要充值的 Google 账号后，点击浏览器右上角扩展图标，选中账号并点击「推送选中账号」，本页将自动感知并进入就绪状态。</p>
                 </div>
                 <div class="inline-btns">
+                  <span id="session-slot-ttl" class="pill pill-muted hidden" aria-live="off"></span>
                   <button class="btn btn-ghost btn-sm" id="btn-check-ext-slot" type="button">刷新推送状态</button>
                 </div>
               </div>
+            </div>
+            <div class="field-hint" style="margin-top:10px;">
+              会话位有效期为 <strong>30 分钟</strong>：拿到账号授权后请尽快点击「立即开通订阅」。若提示已过期，点击下方「重新分配会话位」后再用插件推送一次账号即可。
             </div>
           </div>
 
@@ -310,6 +314,13 @@
               <strong id="ready-email" class="mono"></strong>
             </div>
             <button id="btn-submit-redeem" class="btn btn-action btn-lg" type="button">立即开通订阅</button>
+          </div>
+          <div class="session-expired-bar hidden" id="session-expired-bar" aria-live="polite">
+            <div class="session-expired-info">
+              <span class="pill pill-warn">授权会话已过期</span>
+              <span class="muted">会话位有效期 30 分钟，旧的 Google 授权已失效。重新分配会话位后，请用插件重新推送账号再提交。</span>
+            </div>
+            <button id="btn-realloc-slot" class="btn btn-secondary btn-sm" type="button">重新分配会话位</button>
           </div>
           </div>
 
@@ -519,6 +530,6 @@
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/assets/leibox-ui.js?v=1.4.0"></script>
-  <script src="/assets/portal.js?v=1.5.0"></script>
+  <script src="/assets/portal.js?v=1.5.1"></script>
 </body>
 </html>

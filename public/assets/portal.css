@@ -683,6 +683,27 @@
   flex-wrap: wrap;
 }
 
+.session-expired-bar {
+  margin-top: 14px;
+  padding: 13px 18px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--status-warn-border);
+  background: var(--status-warn-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.session-expired-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
 /* ---------- Step 3 & Lookup: Order Status Card ---------- */
 .order-status-card {
   border-radius: var(--radius-xl);
