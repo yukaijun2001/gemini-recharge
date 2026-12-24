@@ -1434,6 +1434,11 @@ async function loadSettings() {
     setVal('set-card-strategy', settings.cardStrategy || 'least_used');
     setVal('set-poll-ms', settings.pollIntervalMs || 3000);
     setVal('set-timeout-sec', settings.orderTimeoutSec || 360);
+    setVal('set-order-max-concurrent', settings.orderMaxConcurrent ?? 1);
+    setVal('set-queue-gap-min', settings.orderQueueGapMinSec ?? 8);
+    setVal('set-queue-gap-max', settings.orderQueueGapMaxSec ?? 20);
+    setVal('set-account-cooldown', settings.accountFailureCooldownSec ?? 600);
+    setVal('set-card-cooldown', settings.cardFailureCooldownSec ?? 600);
     setVal('set-low-card', settings.lowCardThreshold ?? 3);
     setVal('set-max-email-failures', settings.maxEmailFailures ?? 5);
     setVal('set-session-ttl-hours', settings.adminSessionTtlHours ?? 12);
@@ -1811,6 +1816,11 @@ $('settings-form').addEventListener('submit', async (e) => {
         cardStrategy: $('set-card-strategy').value,
         pollIntervalMs: Number($('set-poll-ms').value),
         orderTimeoutSec: Number($('set-timeout-sec').value),
+        orderMaxConcurrent: Number($('set-order-max-concurrent').value),
+        orderQueueGapMinSec: Number($('set-queue-gap-min').value),
+        orderQueueGapMaxSec: Number($('set-queue-gap-max').value),
+        accountFailureCooldownSec: Number($('set-account-cooldown').value),
+        cardFailureCooldownSec: Number($('set-card-cooldown').value),
         lowCardThreshold: Number($('set-low-card').value),
         maxEmailFailures: Number($('set-max-email-failures')?.value ?? 5),
         adminSessionTtlHours: Number($('set-session-ttl-hours')?.value ?? 12),

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 
@@ -297,4 +300,222 @@ test('startup repair restores cards disabled by the old uncharged plan-failure b
   manuallyChanged.cards[0].updatedAt = '2026-12-24T06:10:00.000Z';
   assert.equal(recoverUnchargedPlanFailureCards(manuallyChanged), 0);
   assert.equal(manuallyChanged.cards[0].status, 'disabled');
+});
+
+function createPacingService(settings = {}, upstream = {}) {
+  const db = {
+    state: { orders: [] },
+    getPlan(id) {
+      return { id, enabled: true, serviceType: 'gemini' };
+    },
+    getCountry(code) {
+      return { code, name: 'Japan', enabled: true, proxy: '' };
+    },
+    getRawSettings() {
+      return { maxEmailFailures: 5, ...settings };
+    },
+    checkMemberQuota() {
+      return { ok: true };
+    },
+    getAdminProfile() {
+      return { username: 'admin' };
+    }
+  };
+  const fakeUpstream = {
+    async createSessionSlot() {
+      return {
+        ok: true,
+        sessionId: 'up-1',
+        sessionToken: 'token-1',
+        expiresAt: Math.floor(Date.now() / 1000) + 1800
+      };
+    },
+    async getSessionStatus() {
+      return { ok: true, data: { hasSession: true } };
+    },
+    ...upstream
+  };
+  const service = new RedeemService({ db, upstream: fakeUpstream, telegram: {} });
+  return { db, service };
+}
+
+test('low-risk pacing settings default properly and clamp out-of-range admin input', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-pacing-'));
+  try {
+    const db = new PortalDb({ dataDir: dir });
+    const defaults = db.getSanitizedSettings();
+    assert.equal(defaults.orderMaxConcurrent, 1);
+    assert.equal(defaults.orderQueueGapMinSec, 8);
+    assert.equal(defaults.orderQueueGapMaxSec, 20);
+    assert.equal(defaults.accountFailureCooldownSec, 600);
+    assert.equal(defaults.cardFailureCooldownSec, 600);
+
+    const updated = db.updateSettings({
+      orderMaxConcurrent: 99,
+      orderQueueGapMinSec: 50,
+      orderQueueGapMaxSec: 10,
+      accountFailureCooldownSec: -30,
+      cardFailureCooldownSec: 999999
+    });
+    assert.equal(updated.orderMaxConcurrent, 4);
+    assert.equal(updated.orderQueueGapMinSec, 10);
+    assert.equal(updated.orderQueueGapMaxSec, 10);
+    assert.equal(updated.accountFailureCooldownSec, 0);
+    assert.equal(updated.cardFailureCooldownSec, 86400);
+
+    const raisedGap = db.updateSettings({ orderQueueGapMinSec: 45, orderQueueGapMaxSec: 15 });
+    assert.equal(raisedGap.orderQueueGapMinSec, 15);
+    assert.equal(raisedGap.orderQueueGapMaxSec, 15);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('same-account failure cooldown blocks rapid retry until it expires', async () => {
+  let createOrderCalls = 0;
+  const { db, service } = createPacingService({
+    orderMaxConcurrent: 1,
+    orderQueueGapMinSec: 0,
+    orderQueueGapMaxSec: 0,
+    accountFailureCooldownSec: 600,
+    cardFailureCooldownSec: 600
+  }, {
+    async createOrder() {
+      createOrderCalls += 1;
+      throw new Error('must not be called during cooldown');
+    }
+  });
+
+  const created = await service.createRedeemSlot({ planId: 'p1', ownerId: 'u1' });
+  const slot = service.slots.get(created.slot.id);
+  slot.hasSession = true;
+  slot.email = 'alice@gmail.com';
+  db.state.orders.push({
+    id: 'ord_prev',
+    status: 'FAILED',
+    email: 'alice@gmail.com',
+    errorCode: 'SUBSCRIPTION_FAILED',
+    finishedAt: new Date(Date.now() - 60_000).toISOString()
+  });
+
+  const result = await service.submitRedemption({
+    planId: 'p1',
+    slotId: created.slot.id,
+    owner: { id: 'u1', role: 'member', displayName: 'User' }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'ACCOUNT_COOLDOWN');
+  assert.ok(result.retryAfterSec > 0 && result.retryAfterSec <= 600);
+  assert.equal(createOrderCalls, 0);
+  assert.equal(slot.submitting, false);
+
+  assert.ok(service._accountCooldownRemaining('alice@gmail.com', 600) > 0);
+  db.state.orders[0].finishedAt = new Date(Date.now() - 601_000).toISOString();
+  assert.equal(service._accountCooldownRemaining('alice@gmail.com', 600), 0);
+  assert.equal(service._accountCooldownRemaining('other@gmail.com', 600), 0);
+  assert.equal(service._accountCooldownRemaining('alice@gmail.com', 0), 0);
+});
+
+test('order pacing gate enforces concurrency and FIFO release', async () => {
+  const { service } = createPacingService();
+  const single = {
+    orderMaxConcurrent: 1,
+    orderQueueGapMinSec: 0,
+    orderQueueGapMaxSec: 0,
+    accountFailureCooldownSec: 0,
+    cardFailureCooldownSec: 0
+  };
+
+  const releaseFirst = await service._acquireOrderExecutionPermit(single);
+  let secondGranted = false;
+  const secondPromise = service._acquireOrderExecutionPermit(single).then((release) => {
+    secondGranted = true;
+    return release;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(secondGranted, false);
+  releaseFirst();
+  const releaseSecond = await secondPromise;
+  assert.equal(secondGranted, true);
+  releaseSecond();
+
+  const double = { ...single, orderMaxConcurrent: 2 };
+  const releaseA = await service._acquireOrderExecutionPermit(double);
+  const releaseB = await service._acquireOrderExecutionPermit(double);
+  let thirdGranted = false;
+  const thirdPromise = service._acquireOrderExecutionPermit(double).then((release) => {
+    thirdGranted = true;
+    return release;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(thirdGranted, false);
+  releaseA();
+  const releaseC = await thirdPromise;
+  assert.equal(thirdGranted, true);
+  releaseB();
+  releaseC();
+});
+
+test('order pacing gate spaces consecutive dispatches by the configured gap', async () => {
+  const { service } = createPacingService();
+  const pacing = {
+    orderMaxConcurrent: 1,
+    orderQueueGapMinSec: 1,
+    orderQueueGapMaxSec: 1,
+    accountFailureCooldownSec: 0,
+    cardFailureCooldownSec: 0
+  };
+  const startedAt = Date.now();
+  const releaseFirst = await service._acquireOrderExecutionPermit(pacing);
+  const firstDispatchAt = Date.now();
+  assert.ok(firstDispatchAt - startedAt >= 900, `first dispatch should wait ~1s, got ${firstDispatchAt - startedAt}ms`);
+
+  let secondDispatchAt = 0;
+  const secondPromise = service._acquireOrderExecutionPermit(pacing).then((release) => {
+    secondDispatchAt = Date.now();
+    return release;
+  });
+  releaseFirst();
+  const releaseSecond = await secondPromise;
+  assert.ok(secondDispatchAt - firstDispatchAt >= 900, `second dispatch should wait ~1s after first, got ${secondDispatchAt - firstDispatchAt}ms`);
+  releaseSecond();
+});
+
+test('cards in failure cooldown are skipped by card selection until cooldown expires', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-card-cooldown-'));
+  try {
+    const db = new PortalDb({ dataDir: dir });
+    const added = db.addCard({ number: '4111111111111111', exp: '12/34', cvv: '123', country: 'US' });
+    assert.ok(added.card, JSON.stringify(added));
+
+    db.state.settings.cardFailureCooldownSec = 600;
+    const card = db.state.cards[0];
+    card.lastFailedAt = new Date().toISOString();
+
+    const blocked = db.acquireCardForOrder({ countryCode: 'US' });
+    assert.equal(blocked.error, 'NO_AVAILABLE_CARD');
+    assert.equal(blocked.coolingDown, 1);
+
+    card.lastFailedAt = new Date(Date.now() - 601_000).toISOString();
+    const acquired = db.acquireCardForOrder({ countryCode: 'US' });
+    assert.equal(acquired.cardId, card.id);
+    assert.equal(acquired.last4, '1111');
+
+    // 关闭卡片失败冷却后立即允许选择（即使刚失败过）
+    db.finalizeCardUsage(acquired.cardId, { succeeded: false, errorNote: 'test-failure' });
+    assert.ok(db.state.cards[0].lastFailedAt);
+    const reenabled = db.updateCard(acquired.cardId, { status: 'active' });
+    assert.ok(reenabled.card);
+    assert.equal(db.state.cards[0].lastFailedAt, null);
+
+    const added2 = db.addCard({ number: '4242424242424242', exp: '12/34', cvv: '123', country: 'US' });
+    assert.ok(added2.card, JSON.stringify(added2));
+    const card2 = db.state.cards[1];
+    card2.lastFailedAt = new Date().toISOString();
+    db.state.settings.cardFailureCooldownSec = 0;
+    const acquired2 = db.acquireCardForOrder({ countryCode: 'US' });
+    assert.ok(acquired2.cardId);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

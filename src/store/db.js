@@ -309,6 +309,12 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 const DEFAULT_TRUST_PROXY = 'loopback, linklocal, uniquelocal';
 const TRUST_PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
 
@@ -395,6 +401,7 @@ export function recoverUnchargedPlanFailureCards(state, ts = nowIso()) {
     card.inUseCount = 0;
     card.status = 'active';
     card.lastError = '';
+    card.lastFailedAt = order.finishedAt || order.updatedAt || ts;
     card.updatedAt = ts;
     recovered += 1;
   }
@@ -440,6 +447,11 @@ function defaultState() {
       cloudLoginEnabled: false,
       pollIntervalMs: 3000,
       orderTimeoutSec: 360,
+      orderMaxConcurrent: 1,
+      orderQueueGapMinSec: 8,
+      orderQueueGapMaxSec: 20,
+      accountFailureCooldownSec: 600,
+      cardFailureCooldownSec: 600,
       adminSessionTtlHours: 12,
       maxEmailFailures: 5,
       maxCdkAutoRefunds: 3,
@@ -741,6 +753,8 @@ export class PortalDb {
     const upstreamUrl = s.upstreamUrl || resolveDefaultUpstreamUrl();
     const extUrl = normalizeExtensionDownloadUrl(s.extensionDownloadUrl, upstreamUrl);
     const localExt = this.getLocalExtensionInfo();
+    const orderQueueGapMinSec = clampInt(s.orderQueueGapMinSec, 0, 120, 8);
+    const orderQueueGapMaxSec = Math.max(orderQueueGapMinSec, clampInt(s.orderQueueGapMaxSec, 0, 180, 20));
     return {
       siteName: s.siteName,
       siteSubtitle: s.siteSubtitle,
@@ -769,6 +783,11 @@ export class PortalDb {
       cloudLoginEnabled: Boolean(s.cloudLoginEnabled),
       pollIntervalMs: s.pollIntervalMs,
       orderTimeoutSec: s.orderTimeoutSec,
+      orderMaxConcurrent: clampInt(s.orderMaxConcurrent, 1, 4, 1),
+      orderQueueGapMinSec,
+      orderQueueGapMaxSec,
+      accountFailureCooldownSec: clampInt(s.accountFailureCooldownSec, 0, 86400, 600),
+      cardFailureCooldownSec: clampInt(s.cardFailureCooldownSec, 0, 86400, 600),
       adminSessionTtlHours: Math.round(resolveAdminSessionTtlMs(s.adminSessionTtlHours) / (60 * 60 * 1000)),
       maxEmailFailures: Math.min(100, Math.max(2, Number(s.maxEmailFailures ?? 5) || 5)),
       maxCdkAutoRefunds: Math.min(50, Math.max(1, Number(s.maxCdkAutoRefunds ?? 3) || 3)),
@@ -1091,6 +1110,23 @@ export class PortalDb {
     }
     if (patch.orderTimeoutSec !== undefined) {
       s.orderTimeoutSec = Math.max(60, Math.min(1800, Number(patch.orderTimeoutSec) || 360));
+    }
+    if (patch.orderMaxConcurrent !== undefined) {
+      s.orderMaxConcurrent = clampInt(patch.orderMaxConcurrent, 1, 4, 1);
+    }
+    if (patch.orderQueueGapMinSec !== undefined) {
+      s.orderQueueGapMinSec = clampInt(patch.orderQueueGapMinSec, 0, 120, 8);
+      if (Number(s.orderQueueGapMaxSec ?? 20) < s.orderQueueGapMinSec) s.orderQueueGapMaxSec = s.orderQueueGapMinSec;
+    }
+    if (patch.orderQueueGapMaxSec !== undefined) {
+      s.orderQueueGapMaxSec = clampInt(patch.orderQueueGapMaxSec, 0, 180, 20);
+      if (s.orderQueueGapMaxSec < Number(s.orderQueueGapMinSec ?? 8)) s.orderQueueGapMinSec = s.orderQueueGapMaxSec;
+    }
+    if (patch.accountFailureCooldownSec !== undefined) {
+      s.accountFailureCooldownSec = clampInt(patch.accountFailureCooldownSec, 0, 86400, 600);
+    }
+    if (patch.cardFailureCooldownSec !== undefined) {
+      s.cardFailureCooldownSec = clampInt(patch.cardFailureCooldownSec, 0, 86400, 600);
     }
     if (patch.adminSessionTtlHours !== undefined) {
       const hours = Number(patch.adminSessionTtlHours);
@@ -1982,6 +2018,7 @@ export class PortalDb {
       card.usedCount = 0;
       card.inUseCount = 0;
       card.lastError = '';
+      card.lastFailedAt = null;
       if (card.status === 'disabled' || card.status === 'exhausted' || card.status === 'declined') {
         card.status = 'active';
       }
@@ -1995,7 +2032,10 @@ export class PortalDb {
         };
       }
       card.status = normalizedStatus;
-      if (normalizedStatus === 'active') card.lastError = '';
+      if (normalizedStatus === 'active') {
+        card.lastError = '';
+        card.lastFailedAt = null;
+      }
     }
     card.updatedAt = nowIso();
     this.save();
@@ -2020,6 +2060,7 @@ export class PortalDb {
     const ownerGroup = String(ownerGroupTag || '').trim();
     const exclusiveGroups = ownerGroup ? null : this.getExclusiveCardGroupTags();
 
+    let coolingDown = 0;
     const eligible = this.state.cards.filter((c) => {
       if (c.status !== 'active') return false;
       const usedTotal = Number(c.usedCount || 0) + Number(c.inUseCount || 0);
@@ -2036,11 +2077,19 @@ export class PortalDb {
         const elapsed = (now - new Date(c.lastUsedAt).getTime()) / 1000;
         if (elapsed < c.cooldownSec) return false;
       }
+      const failureCooldownSec = Math.max(0, Number(this.state.settings.cardFailureCooldownSec ?? 0) || 0);
+      if (failureCooldownSec > 0 && c.lastFailedAt) {
+        const failedElapsed = (now - new Date(c.lastFailedAt).getTime()) / 1000;
+        if (failedElapsed < failureCooldownSec) {
+          coolingDown += 1;
+          return false;
+        }
+      }
       return true;
     });
 
     if (!eligible.length) {
-      return { error: 'NO_AVAILABLE_CARD' };
+      return { error: 'NO_AVAILABLE_CARD', coolingDown };
     }
 
     // 优先匹配指定国家的专属卡，其次匹配 ANY 通用卡
@@ -2095,7 +2144,10 @@ export class PortalDb {
   finalizeCardUsage(cardId, { succeeded, consumed = false, declined = false, errorNote = '' }) {
     const card = this.state.cards.find((c) => c.id === cardId);
     if (!card) return;
+    const finishedAt = nowIso();
     card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
+    if (succeeded) card.lastFailedAt = null;
+    else card.lastFailedAt = finishedAt;
     // consumed: 已发起或完成真实扣款，即使订阅最终失败也不能再次分配。
     const isConsumed = Boolean(succeeded || consumed);
     const shouldDecline = Boolean(declined && this.state.settings.autoDeclineCardOnPaymentDeclined);
@@ -2110,7 +2162,7 @@ export class PortalDb {
       card.status = 'disabled';
       card.lastError = succeeded ? '' : (errorNote || '已发起扣款但订阅未完成');
     }
-    card.updatedAt = nowIso();
+    card.updatedAt = finishedAt;
     this.save();
   }
 

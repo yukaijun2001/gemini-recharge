@@ -10,6 +10,13 @@ const FAKE_EMAIL_DOMAINS = new Set([
 ]);
 
 const DEFAULT_MAX_EMAIL_FAILURES = 5;
+const ORDER_PACING_DEFAULTS = Object.freeze({
+  orderMaxConcurrent: 1,
+  orderQueueGapMinSec: 8,
+  orderQueueGapMaxSec: 20,
+  accountFailureCooldownSec: 600,
+  cardFailureCooldownSec: 600
+});
 // 上游会话位（session slot）有效期 30 分钟，过期后需要重新申请并重新推送账号
 const SLOT_TTL_MS = 30 * 60 * 1000;
 const SLOT_DEAD_UPSTREAM_ERRORS = new Set(['SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'SESSION_TOKEN_INVALID']);
@@ -28,6 +35,12 @@ function normalizeSlotExpiresAt(value, fallbackMs) {
   }
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : fallbackMs;
+}
+
+function clampInteger(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
 }
 
 export function maskCdkCode(code) {
@@ -379,8 +392,115 @@ export class RedeemService {
     this.pollers = new Map();
     this._lastLookupSync = new Map();
     this._submittingKeys = new Set();
+    this._orderGate = { active: 0, queue: [], lastDispatchAt: 0, nextDispatchAt: 0, timer: null };
     this._cleanupTimer = setInterval(() => this._cleanupSlots(), 60_000);
     this._cleanupTimer.unref?.();
+  }
+
+  _getOrderPacing() {
+    const s = this.db.getRawSettings() || {};
+    const orderQueueGapMinSec = clampInteger(s.orderQueueGapMinSec, 0, 120, ORDER_PACING_DEFAULTS.orderQueueGapMinSec);
+    const orderQueueGapMaxSec = clampInteger(
+      s.orderQueueGapMaxSec,
+      orderQueueGapMinSec,
+      180,
+      Math.max(orderQueueGapMinSec, ORDER_PACING_DEFAULTS.orderQueueGapMaxSec)
+    );
+    return {
+      orderMaxConcurrent: clampInteger(s.orderMaxConcurrent, 1, 4, ORDER_PACING_DEFAULTS.orderMaxConcurrent),
+      orderQueueGapMinSec,
+      orderQueueGapMaxSec,
+      accountFailureCooldownSec: clampInteger(s.accountFailureCooldownSec, 0, 86400, ORDER_PACING_DEFAULTS.accountFailureCooldownSec),
+      cardFailureCooldownSec: clampInteger(s.cardFailureCooldownSec, 0, 86400, ORDER_PACING_DEFAULTS.cardFailureCooldownSec)
+    };
+  }
+
+  _accountCooldownRemaining(email, cooldownSec) {
+    const target = String(email || '').trim().toLowerCase();
+    const cooldown = Number(cooldownSec) || 0;
+    if (!target || cooldown <= 0) return 0;
+    let latest = 0;
+    for (const order of this.db.state.orders || []) {
+      if (!['FAILED', 'CANCELLED'].includes(order.status)) continue;
+      if (String(order.email || '').trim().toLowerCase() !== target) continue;
+      const ts = new Date(order.finishedAt || order.updatedAt || 0).getTime();
+      if (Number.isFinite(ts) && ts > latest) latest = ts;
+    }
+    if (!latest) return 0;
+    return Math.max(0, Math.ceil((latest + cooldown * 1000 - Date.now()) / 1000));
+  }
+
+  _accountCooldownResponse(retryAfterSec) {
+    const waitText = retryAfterSec >= 60
+      ? `${Math.ceil(retryAfterSec / 60)} 分钟`
+      : `${retryAfterSec} 秒`;
+    return {
+      ok: false,
+      error: 'ACCOUNT_COOLDOWN',
+      message: `该账号刚发生过失败，为降低风控正在冷却中，请 ${waitText}后再试`,
+      retryAfterSec
+    };
+  }
+
+  // 低风控节奏：全局并发上限 + 相邻两次建单之间的随机间隔。
+  // 队列按 FIFO 放行；间隔在真正放行时重新采样，避免并发 > 1 时两单同时发出。
+  _acquireOrderExecutionPermit(pacing = this._getOrderPacing()) {
+    const gate = this._orderGate;
+    return new Promise((resolve) => {
+      gate.queue.push({ pacing, resolve });
+      this._drainOrderGate();
+    });
+  }
+
+  _drainOrderGate() {
+    const gate = this._orderGate;
+    if (gate.timer) return;
+    while (gate.queue.length > 0) {
+      const head = gate.queue[0];
+      if (gate.active >= head.pacing.orderMaxConcurrent) return;
+      const now = Date.now();
+      if (!gate.nextDispatchAt) {
+        const minMs = head.pacing.orderQueueGapMinSec * 1000;
+        const maxMs = head.pacing.orderQueueGapMaxSec * 1000;
+        const gapMs = maxMs > minMs
+          ? minMs + Math.floor(Math.random() * (maxMs - minMs + 1))
+          : minMs;
+        gate.nextDispatchAt = now + gapMs;
+      }
+      const wait = gate.nextDispatchAt - now;
+      if (wait > 0) {
+        gate.timer = setTimeout(() => {
+          gate.timer = null;
+          this._drainOrderGate();
+        }, wait);
+        gate.timer.unref?.();
+        return;
+      }
+      gate.queue.shift();
+      gate.active += 1;
+      gate.lastDispatchAt = now;
+      gate.nextDispatchAt = 0;
+      let released = false;
+      head.resolve(() => {
+        if (released) return;
+        released = true;
+        gate.active = Math.max(0, gate.active - 1);
+        this._drainOrderGate();
+      });
+    }
+  }
+
+  // 同账号失败冷却 → 全局建单队列 → 执行回调（回调返回前持有并发许可）。
+  async _withOrderPacing(email, fn) {
+    const pacing = this._getOrderPacing();
+    const accountCooldown = this._accountCooldownRemaining(email, pacing.accountFailureCooldownSec);
+    if (accountCooldown > 0) return this._accountCooldownResponse(accountCooldown);
+    const release = await this._acquireOrderExecutionPermit(pacing);
+    try {
+      return await fn(pacing);
+    } finally {
+      release();
+    }
   }
 
   resumePendingOrders() {
@@ -498,7 +618,10 @@ export class RedeemService {
     return { id: 'admin', role: 'admin', username: name, displayName: name, cardGroupTag: '' };
   }
 
-  _cardPoolEmptyMessage(actor) {
+  _cardPoolEmptyMessage(actor, { coolingDown = 0 } = {}) {
+    if (Number(coolingDown) > 0) {
+      return `当前地区有 ${Number(coolingDown)} 张支付卡处于失败冷却期（防拒付保护），请稍后重试${actor?.role === 'admin' ? '，或前往后台「环境与 2FA」调整卡片失败冷却时间' : ''}`;
+    }
     if (actor?.role === 'admin') {
       return '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试';
     }
@@ -765,6 +888,7 @@ export class RedeemService {
       return { ok: false, error: 'SLOT_BUSY', message: '当前开通请求正在提交中，请勿重复点击' };
     }
     slot.submitting = true;
+    let releaseOrderPermit = null;
 
     try {
       // 若前端扩展刚推完，最后再同步一次会话状态确认
@@ -828,6 +952,20 @@ export class RedeemService {
         return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
       }
 
+      // 安全节奏：同账号失败冷却 → 全局低并发队列 → 随机等待 → 原子配额/取卡校验
+      const pacing = this._getOrderPacing();
+      const accountCooldown = this._accountCooldownRemaining(slot.email, pacing.accountFailureCooldownSec);
+      if (accountCooldown > 0) {
+        slot.submitting = false;
+        return this._accountCooldownResponse(accountCooldown);
+      }
+      releaseOrderPermit = await this._acquireOrderExecutionPermit(pacing);
+      if (slot.expiresAt <= Date.now()) {
+        this.slots.delete(slotId);
+        slot.submitting = false;
+        return { ok: false, error: 'SLOT_EXPIRED', message: '排队期间授权会话已过期，请重新授权 Google 账号' };
+      }
+
       // 同步段再次原子校验成员次数配额，杜绝并发超刷
       const quotaCheck = this.db.checkMemberQuota(actor.id);
       if (!quotaCheck.ok) {
@@ -852,7 +990,7 @@ export class RedeemService {
           return {
             ok: false,
             error: 'CARD_POOL_EMPTY',
-            message: this._cardPoolEmptyMessage(actor)
+            message: this._cardPoolEmptyMessage(actor, acquired)
           };
         }
       }
@@ -1000,6 +1138,8 @@ export class RedeemService {
     } catch (err) {
       slot.submitting = false;
       throw err;
+    } finally {
+      if (releaseOrderPermit) releaseOrderPermit();
     }
   }
 
@@ -1034,180 +1174,182 @@ export class RedeemService {
       return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
     }
 
-    const quotaCheck = this.db.checkMemberQuota(actor.id);
-    if (!quotaCheck.ok) {
-      return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
-    }
+    return this._withOrderPacing('', async () => {
+      const quotaCheck = this.db.checkMemberQuota(actor.id);
+      if (!quotaCheck.ok) {
+        return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
+      }
 
-    const orderId = randomId('ord');
-    const orderNo = generateOrderNo('gemini');
+      const orderId = randomId('ord');
+      const orderNo = generateOrderNo('gemini');
 
-    let acquired = null;
-    if (!effectiveUseExistingCard) {
-      acquired = this.db.acquireCardForOrder({
+      let acquired = null;
+      if (!effectiveUseExistingCard) {
+        acquired = this.db.acquireCardForOrder({
+          countryCode: country.code,
+          groupTag: plan.cardGroupTag || '',
+          ownerGroupTag: actor.cardGroupTag || ''
+        });
+        if (acquired.error) {
+          this._checkLowResourceAlerts();
+          return {
+            ok: false,
+            error: 'CARD_POOL_EMPTY',
+            message: this._cardPoolEmptyMessage(actor, acquired)
+          };
+        }
+      }
+
+      const initialLast4 = effectiveUseExistingCard
+        ? explicitCardLast4
+        : (acquired?.last4 || String(acquired?.payload?.number || '').replace(/\D+/g, '').slice(-4));
+      const initialCardMasked = effectiveUseExistingCard
+        ? (explicitCardLast4 ? `已有卡 •••• ${explicitCardLast4}` : '账号已有卡（待识别尾号）')
+        : acquired.masked;
+
+      const proxy = country.proxy || settings.defaultProxy || '';
+      const nowIso = new Date().toISOString();
+      const modeDesc = effectiveOrderMode === 'upgrade_annual'
+        ? '升级年付'
+        : effectiveOrderMode === 'upgrade_ultra'
+          ? '升级 Ultra'
+          : '新购开通';
+      const cardDesc = effectiveUseExistingCard
+        ? `已有卡${explicitCardLast4 ? `（尾号 ${explicitCardLast4}）` : '（自动识别尾号）'}`
+        : `卡池绑卡（${initialCardMasked}）`;
+
+      const order = this.db.createOrder({
+        id: orderId,
+        orderNo,
+        ownerId: actor.id,
+        ownerName: actor.displayName,
+        ownerRole: actor.role,
+        serviceType: 'gemini',
+        authMode: 'cloud_login',
+        orderMode: effectiveOrderMode,
+        useExistingCard: effectiveUseExistingCard,
+        cdkId: null,
+        cdkCode: '',
+        planId: plan.id,
+        planName: plan.name,
+        upstreamPlanId: plan.upstreamPlanId,
         countryCode: country.code,
-        groupTag: plan.cardGroupTag || '',
-        ownerGroupTag: actor.cardGroupTag || ''
+        countryName: `${country.flag || ''} ${country.name}`.trim(),
+        cardId: acquired ? acquired.cardId : null,
+        cardMasked: initialCardMasked,
+        boundCardLast4: initialLast4 || '',
+        email: '',
+        proxyUsed: proxy ? proxy.replace(/\/\/[^@]+@/, '//***@') : '',
+        upstreamMode: 'cloud_login',
+        upstreamOrderId: null,
+        upstreamOrderToken: null,
+        upstreamSessionId: null,
+        status: 'SUBMITTING',
+        upstreamStatus: 'AWAITING_LOGIN',
+        stage: 'SUBMITTING',
+        stageLabel: '正在分配云端隔离登录节点...',
+        errorCode: null,
+        errorMessage: null,
+        cdkRefunded: false,
+        cardDeclined: false,
+        events: [
+          { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        finishedAt: null
       });
-      if (acquired.error) {
-        this._checkLowResourceAlerts();
+
+      const allowedRegions = Array.isArray(settings.allowedRegions) && settings.allowedRegions.length
+        ? settings.allowedRegions
+        : undefined;
+      const pauseOnRegionLock = settings.pauseOnRegionLock !== false;
+      const regionLockPolicy = pauseOnRegionLock ? 'confirm' : 'auto';
+      const created = await this.upstream.createOrder({
+        planId: plan.upstreamPlanId,
+        countryCode: country.code,
+        allowedRegions,
+        regionLockPolicy,
+        regionConfirmTimeoutSec: pauseOnRegionLock ? 600 : undefined,
+        orderMode: effectiveOrderMode,
+        useExistingCard: effectiveUseExistingCard,
+        cardLast4: effectiveUseExistingCard && explicitCardLast4 ? explicitCardLast4 : undefined,
+        authMode: 'cloud_login',
+        cardPayload: effectiveUseExistingCard ? undefined : acquired.payload,
+        proxy
+      });
+
+      if (!created.ok || !created.cloudLogin?.wsPath) {
+        if (acquired?.cardId) {
+          this.db.finalizeCardUsage(acquired.cardId, {
+            succeeded: false,
+            declined: false,
+            errorNote: created.detail || created.error || 'CLOUD_LOGIN_DISPATCH_FAILED'
+          });
+        }
+        const errCode = created.error || 'CLOUD_LOGIN_DISPATCH_FAILED';
+        const errDetail = sanitizeCustomerReason(created.detail || created.message || '云端免插件节点分配失败，请稍后重试或改用插件模式');
+        const failedOrder = this.db.updateOrder(order.id, (o) => {
+          o.status = 'FAILED';
+          o.stage = 'SUBMIT_FAILED';
+          o.stageLabel = '云端登录节点分配失败';
+          o.errorCode = errCode;
+          o.errorMessage = errDetail;
+          o.cdkRefunded = false;
+          o.finishedAt = new Date().toISOString();
+          o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: errDetail });
+        });
+        this._cloudStatusCache = { at: 0, value: null };
+        this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
         return {
           ok: false,
-          error: 'CARD_POOL_EMPTY',
-          message: this._cardPoolEmptyMessage(actor)
+          error: errCode,
+          message: errDetail,
+          order: this.publicOrderView(failedOrder)
         };
       }
-    }
 
-    const initialLast4 = effectiveUseExistingCard
-      ? explicitCardLast4
-      : (acquired?.last4 || String(acquired?.payload?.number || '').replace(/\D+/g, '').slice(-4));
-    const initialCardMasked = effectiveUseExistingCard
-      ? (explicitCardLast4 ? `已有卡 •••• ${explicitCardLast4}` : '账号已有卡（待识别尾号）')
-      : acquired.masked;
-
-    const proxy = country.proxy || settings.defaultProxy || '';
-    const nowIso = new Date().toISOString();
-    const modeDesc = effectiveOrderMode === 'upgrade_annual'
-      ? '升级年付'
-      : effectiveOrderMode === 'upgrade_ultra'
-        ? '升级 Ultra'
-        : '新购开通';
-    const cardDesc = effectiveUseExistingCard
-      ? `已有卡${explicitCardLast4 ? `（尾号 ${explicitCardLast4}）` : '（自动识别尾号）'}`
-      : `卡池绑卡（${initialCardMasked}）`;
-
-    const order = this.db.createOrder({
-      id: orderId,
-      orderNo,
-      ownerId: actor.id,
-      ownerName: actor.displayName,
-      ownerRole: actor.role,
-      serviceType: 'gemini',
-      authMode: 'cloud_login',
-      orderMode: effectiveOrderMode,
-      useExistingCard: effectiveUseExistingCard,
-      cdkId: null,
-      cdkCode: '',
-      planId: plan.id,
-      planName: plan.name,
-      upstreamPlanId: plan.upstreamPlanId,
-      countryCode: country.code,
-      countryName: `${country.flag || ''} ${country.name}`.trim(),
-      cardId: acquired ? acquired.cardId : null,
-      cardMasked: initialCardMasked,
-      boundCardLast4: initialLast4 || '',
-      email: '',
-      proxyUsed: proxy ? proxy.replace(/\/\/[^@]+@/, '//***@') : '',
-      upstreamMode: 'cloud_login',
-      upstreamOrderId: null,
-      upstreamOrderToken: null,
-      upstreamSessionId: null,
-      status: 'SUBMITTING',
-      upstreamStatus: 'AWAITING_LOGIN',
-      stage: 'SUBMITTING',
-      stageLabel: '正在分配云端隔离登录节点...',
-      errorCode: null,
-      errorMessage: null,
-      cdkRefunded: false,
-      cardDeclined: false,
-      events: [
-        { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · 套餐 ${plan.name} · 云端免插件 · ${modeDesc} · ${cardDesc} · 地区 ${country.code}` }
-      ],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      finishedAt: null
-    });
-
-    const allowedRegions = Array.isArray(settings.allowedRegions) && settings.allowedRegions.length
-      ? settings.allowedRegions
-      : undefined;
-    const pauseOnRegionLock = settings.pauseOnRegionLock !== false;
-    const regionLockPolicy = pauseOnRegionLock ? 'confirm' : 'auto';
-    const created = await this.upstream.createOrder({
-      planId: plan.upstreamPlanId,
-      countryCode: country.code,
-      allowedRegions,
-      regionLockPolicy,
-      regionConfirmTimeoutSec: pauseOnRegionLock ? 600 : undefined,
-      orderMode: effectiveOrderMode,
-      useExistingCard: effectiveUseExistingCard,
-      cardLast4: effectiveUseExistingCard && explicitCardLast4 ? explicitCardLast4 : undefined,
-      authMode: 'cloud_login',
-      cardPayload: effectiveUseExistingCard ? undefined : acquired.payload,
-      proxy
-    });
-
-    if (!created.ok || !created.cloudLogin?.wsPath) {
-      if (acquired?.cardId) {
-        this.db.finalizeCardUsage(acquired.cardId, {
-          succeeded: false,
-          declined: false,
-          errorNote: created.detail || created.error || 'CLOUD_LOGIN_DISPATCH_FAILED'
-        });
-      }
-      const errCode = created.error || 'CLOUD_LOGIN_DISPATCH_FAILED';
-      const errDetail = sanitizeCustomerReason(created.detail || created.message || '云端免插件节点分配失败，请稍后重试或改用插件模式');
-      const failedOrder = this.db.updateOrder(order.id, (o) => {
-        o.status = 'FAILED';
-        o.stage = 'SUBMIT_FAILED';
-        o.stageLabel = '云端登录节点分配失败';
-        o.errorCode = errCode;
-        o.errorMessage = errDetail;
-        o.cdkRefunded = false;
-        o.finishedAt = new Date().toISOString();
-        o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: errDetail });
-      });
-      this._cloudStatusCache = { at: 0, value: null };
-      this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
-      return {
-        ok: false,
-        error: errCode,
-        message: errDetail,
-        order: this.publicOrderView(failedOrder)
-      };
-    }
-
-    const watchToken = crypto.randomBytes(24).toString('base64url');
-    const watchTokenHash = crypto.createHash('sha256').update(watchToken).digest('hex');
-    const timeoutSec = Math.max(60, Math.min(600, Number(created.cloudLogin.timeoutSec || 180)));
-    const expiresAt = Number(created.cloudLogin.expiresAt || (Date.now() + timeoutSec * 1000));
-    this.cloudLoginRelays.set(orderNo.toUpperCase(), {
-      orderId: order.id,
-      orderNo,
-      ownerId: actor.id,
-      watchTokenHash,
-      upstreamOrderId: created.orderId,
-      wsPath: created.cloudLogin.wsPath,
-      timeoutSec,
-      expiresAt: expiresAt + 30_000
-    });
-
-    const runningOrder = this.db.updateOrder(order.id, (o) => {
-      o.upstreamOrderId = created.orderId;
-      o.upstreamOrderToken = null;
-      o.status = 'RUNNING';
-      o.upstreamStatus = created.order?.status || 'AWAITING_LOGIN';
-      o.stage = 'AWAITING_LOGIN';
-      o.stageLabel = '等待完成 Google 云端免插件登录（完成登录后将继续开通订阅流程）';
-      o.events.push({
-        at: new Date().toISOString(),
-        stage: 'AWAITING_LOGIN',
-        detail: '云端隔离登录窗口已就绪，请在弹窗内自行填写 Google 账号密码完成登录'
-      });
-    });
-
-    this.telegram.notifyOrderCreated(runningOrder).catch(() => {});
-    this._startPolling(runningOrder.id);
-    return {
-      ok: true,
-      order: this.publicOrderView(runningOrder),
-      cloudLogin: {
-        wsPath: `/ws/public/orders/${encodeURIComponent(orderNo)}/cloud-login?token=${encodeURIComponent(watchToken)}`,
+      const watchToken = crypto.randomBytes(24).toString('base64url');
+      const watchTokenHash = crypto.createHash('sha256').update(watchToken).digest('hex');
+      const timeoutSec = Math.max(60, Math.min(600, Number(created.cloudLogin.timeoutSec || 180)));
+      const expiresAt = Number(created.cloudLogin.expiresAt || (Date.now() + timeoutSec * 1000));
+      this.cloudLoginRelays.set(orderNo.toUpperCase(), {
+        orderId: order.id,
+        orderNo,
+        ownerId: actor.id,
+        watchTokenHash,
+        upstreamOrderId: created.orderId,
+        wsPath: created.cloudLogin.wsPath,
         timeoutSec,
-        expiresAt
-      }
-    };
+        expiresAt: expiresAt + 30_000
+      });
+
+      const runningOrder = this.db.updateOrder(order.id, (o) => {
+        o.upstreamOrderId = created.orderId;
+        o.upstreamOrderToken = null;
+        o.status = 'RUNNING';
+        o.upstreamStatus = created.order?.status || 'AWAITING_LOGIN';
+        o.stage = 'AWAITING_LOGIN';
+        o.stageLabel = '等待完成 Google 云端免插件登录（完成登录后将继续开通订阅流程）';
+        o.events.push({
+          at: new Date().toISOString(),
+          stage: 'AWAITING_LOGIN',
+          detail: '云端隔离登录窗口已就绪，请在弹窗内自行填写 Google 账号密码完成登录'
+        });
+      });
+
+      this.telegram.notifyOrderCreated(runningOrder).catch(() => {});
+      this._startPolling(runningOrder.id);
+      return {
+        ok: true,
+        order: this.publicOrderView(runningOrder),
+        cloudLogin: {
+          wsPath: `/ws/public/orders/${encodeURIComponent(orderNo)}/cloud-login?token=${encodeURIComponent(watchToken)}`,
+          timeoutSec,
+          expiresAt
+        }
+      };
+    });
   }
 
   // 5B. 提交 ChatGPT 开通单（对接 XY GPT 上游 /api/v1/subscribe）
@@ -1253,128 +1395,130 @@ export class RedeemService {
     const effectiveCountryName = country ? `${country.flag || ''} ${country.name}`.trim() : resolvedCode;
     const currency = String(plan.defaultCurrency || country?.currency || 'PHP').trim().toUpperCase();
 
-    const quotaCheck = this.db.checkMemberQuota(actor.id);
-    if (!quotaCheck.ok) {
-      return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
-    }
+    return this._withOrderPacing(email, async () => {
+      const quotaCheck = this.db.checkMemberQuota(actor.id);
+      if (!quotaCheck.ok) {
+        return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
+      }
 
-    const orderId = randomId('ord');
-    const orderNo = generateOrderNo('gpt');
+      const orderId = randomId('ord');
+      const orderNo = generateOrderNo('gpt');
 
-    const acquired = this.db.acquireCardForOrder({
-      countryCode: effectiveCountryCode,
-      groupTag: plan.cardGroupTag || '',
-      ownerGroupTag: actor.cardGroupTag || ''
-    });
-    if (acquired.error) {
-      this._checkLowResourceAlerts();
+      const acquired = this.db.acquireCardForOrder({
+        countryCode: effectiveCountryCode,
+        groupTag: plan.cardGroupTag || '',
+        ownerGroupTag: actor.cardGroupTag || ''
+      });
+      if (acquired.error) {
+        this._checkLowResourceAlerts();
+        return {
+          ok: false,
+          error: 'CARD_POOL_EMPTY',
+          message: this._cardPoolEmptyMessage(actor, acquired)
+        };
+      }
+
+      const boundLast4 = acquired.last4 || String(acquired.payload?.number || '').replace(/\D+/g, '').slice(-4);
+      const nowIso = new Date().toISOString();
+      const order = this.db.createOrder({
+        id: orderId,
+        orderNo,
+        ownerId: actor.id,
+        ownerName: actor.displayName,
+        ownerRole: actor.role,
+        serviceType: 'gpt',
+        orderMode: 'new',
+        useExistingCard: false,
+        cdkId: null,
+        cdkCode: '',
+        planId: plan.id,
+        planName: plan.name,
+        upstreamPlanId: plan.upstreamPlanId,
+        countryCode: effectiveCountryCode,
+        countryName: effectiveCountryName,
+        currency,
+        cardId: acquired.cardId,
+        cardMasked: acquired.masked,
+        boundCardLast4: boundLast4 || '',
+        email,
+        proxyUsed: '',
+        upstreamMode: 'gpt_v1',
+        upstreamOrderId: null,
+        upstreamOrderToken: null,
+        upstreamSessionId: null,
+        status: 'SUBMITTING',
+        upstreamStatus: 'CREATED',
+        stage: 'SUBMITTING',
+        stageLabel: '正在向 GPT 上游提交订阅任务...',
+        errorCode: null,
+        errorMessage: null,
+        cdkRefunded: false,
+        cardDeclined: false,
+        events: [
+          { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        finishedAt: null
+      });
+
+      const created = await this.gptUpstream.submitSubscribe({
+        planId: plan.upstreamPlanId,
+        regionCode: effectiveCountryCode,
+        currency,
+        session: parsed.session,
+        cardPayload: acquired.payload
+      });
+
+      if (!created.ok) {
+        const declined = isPaymentDeclineError(created.data, created.detail);
+        this.db.finalizeCardUsage(acquired.cardId, {
+          succeeded: false,
+          declined,
+          errorNote: created.detail || created.error
+        });
+        const failedOrder = this.db.updateOrder(order.id, (o) => {
+          o.status = 'FAILED';
+          o.stage = 'SUBMIT_FAILED';
+          o.stageLabel = 'GPT 上游建单失败';
+          o.errorCode = created.error || 'GPT_UPSTREAM_CREATE_FAILED';
+          o.errorMessage = created.detail || created.error || 'GPT 上游接口拒绝创建订单';
+          o.cdkRefunded = false;
+          o.cardDeclined = declined;
+          o.finishedAt = new Date().toISOString();
+          o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: o.errorMessage });
+        });
+        this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
+        this._checkLowResourceAlerts();
+        return {
+          ok: false,
+          error: failedOrder.errorCode,
+          message: failedOrder.errorMessage,
+          order: this.publicOrderView(failedOrder)
+        };
+      }
+
+      const runningOrder = this.db.updateOrder(order.id, (o) => {
+        o.upstreamOrderId = created.orderId;
+        o.email = created.order?.email || o.email;
+        o.status = 'RUNNING';
+        o.upstreamStatus = created.order?.status || 'queued';
+        o.stage = 'QUEUED';
+        o.stageLabel = '已进入 GPT 自动开通队列，正在执行...';
+        o.events.push({
+          at: new Date().toISOString(),
+          stage: 'UPSTREAM_CREATED',
+          detail: `GPT 上游任务已受理 (${String(created.orderId || '').slice(0, 16)})`
+        });
+      });
+
+      this.telegram.notifyOrderCreated(runningOrder).catch(() => {});
+      this._startPolling(runningOrder.id);
       return {
-        ok: false,
-        error: 'CARD_POOL_EMPTY',
-        message: this._cardPoolEmptyMessage(actor)
+        ok: true,
+        order: this.publicOrderView(runningOrder)
       };
-    }
-
-    const boundLast4 = acquired.last4 || String(acquired.payload?.number || '').replace(/\D+/g, '').slice(-4);
-    const nowIso = new Date().toISOString();
-    const order = this.db.createOrder({
-      id: orderId,
-      orderNo,
-      ownerId: actor.id,
-      ownerName: actor.displayName,
-      ownerRole: actor.role,
-      serviceType: 'gpt',
-      orderMode: 'new',
-      useExistingCard: false,
-      cdkId: null,
-      cdkCode: '',
-      planId: plan.id,
-      planName: plan.name,
-      upstreamPlanId: plan.upstreamPlanId,
-      countryCode: effectiveCountryCode,
-      countryName: effectiveCountryName,
-      currency,
-      cardId: acquired.cardId,
-      cardMasked: acquired.masked,
-      boundCardLast4: boundLast4 || '',
-      email,
-      proxyUsed: '',
-      upstreamMode: 'gpt_v1',
-      upstreamOrderId: null,
-      upstreamOrderToken: null,
-      upstreamSessionId: null,
-      status: 'SUBMITTING',
-      upstreamStatus: 'CREATED',
-      stage: 'SUBMITTING',
-      stageLabel: '正在向 GPT 上游提交订阅任务...',
-      errorCode: null,
-      errorMessage: null,
-      cdkRefunded: false,
-      cardDeclined: false,
-      events: [
-        { at: nowIso, stage: 'INIT', detail: `${actor.role === 'member' ? `成员 ${actor.displayName}` : '管理员'}建单 · ChatGPT 套餐 ${plan.name} (${plan.upstreamPlanId}) · 地区 ${effectiveCountryCode}/${currency} · 卡片 ${acquired.masked}` }
-      ],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      finishedAt: null
     });
-
-    const created = await this.gptUpstream.submitSubscribe({
-      planId: plan.upstreamPlanId,
-      regionCode: effectiveCountryCode,
-      currency,
-      session: parsed.session,
-      cardPayload: acquired.payload
-    });
-
-    if (!created.ok) {
-      const declined = isPaymentDeclineError(created.data, created.detail);
-      this.db.finalizeCardUsage(acquired.cardId, {
-        succeeded: false,
-        declined,
-        errorNote: created.detail || created.error
-      });
-      const failedOrder = this.db.updateOrder(order.id, (o) => {
-        o.status = 'FAILED';
-        o.stage = 'SUBMIT_FAILED';
-        o.stageLabel = 'GPT 上游建单失败';
-        o.errorCode = created.error || 'GPT_UPSTREAM_CREATE_FAILED';
-        o.errorMessage = created.detail || created.error || 'GPT 上游接口拒绝创建订单';
-        o.cdkRefunded = false;
-        o.cardDeclined = declined;
-        o.finishedAt = new Date().toISOString();
-        o.events.push({ at: o.finishedAt, stage: 'ERROR', detail: o.errorMessage });
-      });
-      this.telegram.notifyOrderFailed(failedOrder).catch(() => {});
-      this._checkLowResourceAlerts();
-      return {
-        ok: false,
-        error: failedOrder.errorCode,
-        message: failedOrder.errorMessage,
-        order: this.publicOrderView(failedOrder)
-      };
-    }
-
-    const runningOrder = this.db.updateOrder(order.id, (o) => {
-      o.upstreamOrderId = created.orderId;
-      o.email = created.order?.email || o.email;
-      o.status = 'RUNNING';
-      o.upstreamStatus = created.order?.status || 'queued';
-      o.stage = 'QUEUED';
-      o.stageLabel = '已进入 GPT 自动开通队列，正在执行...';
-      o.events.push({
-        at: new Date().toISOString(),
-        stage: 'UPSTREAM_CREATED',
-        detail: `GPT 上游任务已受理 (${String(created.orderId || '').slice(0, 16)})`
-      });
-    });
-
-    this.telegram.notifyOrderCreated(runningOrder).catch(() => {});
-    this._startPolling(runningOrder.id);
-    return {
-      ok: true,
-      order: this.publicOrderView(runningOrder)
-    };
   }
 
   _startPolling(orderId) {

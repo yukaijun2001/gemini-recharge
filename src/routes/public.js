@@ -281,7 +281,7 @@ export function mountPublicRoutes({ app, db, redeemService }) {
         : result.error === 'CLOUD_LOGIN_NOT_AUTHORIZED' || result.error === 'SLOT_FORBIDDEN' || result.error === 'MEMBER_DISABLED' || result.error === 'QUOTA_TOTAL_EXCEEDED' || result.error === 'QUOTA_DAILY_EXCEEDED' ? 403
         : result.error === 'SLOT_EXPIRED' ? 410
         : result.error === 'SLOT_BUSY' || result.error === 'EMAIL_ORDER_IN_PROGRESS' || result.error === 'CLOUD_LOGIN_ALREADY_ACTIVE' ? 409
-        : result.error === 'EMAIL_FAIL_LIMIT_REACHED' || result.error === 'CLOUD_LOGIN_BUSY' || result.error === 'CLOUD_LOGIN_COOLDOWN' ? 429
+        : result.error === 'EMAIL_FAIL_LIMIT_REACHED' || result.error === 'ACCOUNT_COOLDOWN' || result.error === 'CLOUD_LOGIN_BUSY' || result.error === 'CLOUD_LOGIN_COOLDOWN' ? 429
         : 400;
       return res.status(status).json(result);
     }

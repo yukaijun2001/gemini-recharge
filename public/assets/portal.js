@@ -68,6 +68,18 @@ function toast(msg, kind = 'info') {
   setTimeout(() => el.remove(), 3800);
 }
 
+// 低风控节奏开启后提交请求会先进入排队窗口，超过 1.5 秒仍未返回则提示正在排队，避免误以为卡住。
+function hintQueuedSubmit(btn, normalLabel) {
+  const timer = setTimeout(() => {
+    if (btn.disabled) btn.textContent = '正在安全节奏队列中排队，请稍候…';
+  }, 1500);
+  return () => {
+    clearTimeout(timer);
+    btn.disabled = false;
+    btn.textContent = normalLabel;
+  };
+}
+
 async function api(url, opts = {}) {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -994,6 +1006,7 @@ async function handleSubmitCloudRedeem() {
   const btn = $('btn-submit-cloud-redeem');
   btn.disabled = true;
   btn.textContent = '正在调度云端隔离登录环境…';
+  const finishBtn = hintQueuedSubmit(btn, '立即开启云端登录并开通订阅');
   try {
     const res = await api('/api/public/redeem', {
       method: 'POST',
@@ -1022,8 +1035,7 @@ async function handleSubmitCloudRedeem() {
     toast(err.message, 'bad');
     refreshCloudLoginStatus();
   } finally {
-    btn.disabled = false;
-    btn.textContent = '立即开启云端登录并开通订阅';
+    finishBtn();
   }
 }
 
@@ -1285,6 +1297,7 @@ async function handleSubmitRedeem() {
   const btn = $('btn-submit-redeem');
   btn.disabled = true;
   btn.textContent = useExistingCard ? '正在提交已有卡升级任务...' : '正在调度卡池并提交开通...';
+  const finishBtn = hintQueuedSubmit(btn, '立即开通订阅');
   try {
     const res = await api('/api/public/redeem', {
       method: 'POST',
@@ -1307,8 +1320,7 @@ async function handleSubmitRedeem() {
       toast(err.message, 'bad');
     }
   } finally {
-    btn.disabled = false;
-    btn.textContent = '立即开通订阅';
+    finishBtn();
   }
 }
 
@@ -1328,6 +1340,7 @@ async function handleSubmitGptRedeem() {
   const btn = $('btn-submit-gpt-redeem');
   btn.disabled = true;
   btn.textContent = '正在调度卡池并提交 ChatGPT 订阅...';
+  const finishBtn = hintQueuedSubmit(btn, '立即开通 ChatGPT 订阅');
   try {
     const res = await api('/api/public/redeem', {
       method: 'POST',
@@ -1342,8 +1355,7 @@ async function handleSubmitGptRedeem() {
   } catch (err) {
     toast(err.message, 'bad');
   } finally {
-    btn.disabled = false;
-    btn.textContent = '立即开通 ChatGPT 订阅';
+    finishBtn();
   }
 }
 
