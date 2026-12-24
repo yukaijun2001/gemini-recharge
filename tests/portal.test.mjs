@@ -177,6 +177,71 @@ test('submission handles an upstream session that died while polling', async () 
   assert.equal(stored.submitting, false);
 });
 
+test('authorized slots survive a service restart and tokens stay encrypted on disk', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-portal-slot-'));
+  try {
+    const db = new PortalDb({ dataDir });
+    const rawToken = ['restart', 'secret', 'token'].join('-');
+    const upstream = {
+      async createSessionSlot() {
+        return {
+          ok: true,
+          sessionId: '0123456789abcdef0123456789abcdef',
+          sessionToken: rawToken,
+          expiresAt: Math.floor(Date.now() / 1000) + 1800
+        };
+      },
+      async getSessionStatus() {
+        return { ok: true, session: { hasSession: true, email: 'restart@example.com' } };
+      }
+    };
+    const first = new RedeemService({ db, upstream, telegram: {} });
+    const created = await first.createRedeemSlot({ ownerId: 'u1' });
+    assert.equal(created.ok, true);
+    const synced = await first.getSlotStatus(created.slot.id, { ownerId: 'u1' });
+    assert.equal(synced.hasSession, true);
+    assert.equal(synced.email, 'restart@example.com');
+
+    const persistedText = fs.readFileSync(path.join(dataDir, 'portal-db.json'), 'utf8');
+    assert.equal(persistedText.includes(rawToken), false);
+    assert.equal(persistedText.includes('upstreamSessionTokenEnc'), true);
+
+    const restartedDb = new PortalDb({ dataDir });
+    const restarted = new RedeemService({ db: restartedDb, upstream, telegram: {} });
+    assert.equal(restarted.slots.has(created.slot.id), true);
+    const recovered = await restarted.getSlotStatus(created.slot.id, { ownerId: 'u1' });
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.hasSession, true);
+    assert.equal(recovered.email, 'restart@example.com');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('expired persisted slots are not restored after restart', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-portal-expired-slot-'));
+  try {
+    const db = new PortalDb({ dataDir });
+    const upstream = {
+      async createSessionSlot() {
+        return { ok: true, sessionId: 'expired-session', sessionToken: 'expired-token', expiresAt: Date.now() + 60_000 };
+      }
+    };
+    const first = new RedeemService({ db, upstream, telegram: {} });
+    const created = await first.createRedeemSlot({ ownerId: 'u1' });
+    const row = db.state.sessionSlots.find((slot) => slot.id === created.slot.id);
+    row.expiresAt = Date.now() - 1;
+    db.save();
+
+    const restartedDb = new PortalDb({ dataDir });
+    const restarted = new RedeemService({ db: restartedDb, upstream, telegram: {} });
+    assert.equal(restarted.slots.has(created.slot.id), false);
+    assert.equal(restartedDb.state.sessionSlots.length, 0);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('uncharged subscription failures release the card and explain the state', () => {
   const classified = classifyUpstreamOrder({
     status: 'SUBSCRIPTION_PENDING',

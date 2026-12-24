@@ -486,6 +486,7 @@ function defaultState() {
     cards: [],
     cdks: [],
     orders: [],
+    sessionSlots: [],
     tgLogs: []
   };
 }
@@ -740,6 +741,69 @@ export class PortalDb {
       gptCardKey: decryptSecret(s.gptCardKeyEnc, this.masterKey),
       tgBotToken: decryptSecret(s.tgBotTokenEnc, this.masterKey)
     };
+  }
+
+  // ---------------- Authorization session slots ----------------
+  // Slots are ephemeral (30 minutes), but must survive a process restart so a redeploy
+  // does not turn an already-authorized Google session into SLOT_EXPIRED.
+  // Only the upstream slot token is encrypted before writing; cookies are never stored here.
+  listSessionSlots() {
+    const rows = Array.isArray(this.state.sessionSlots) ? this.state.sessionSlots : [];
+    const slots = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || !row.id || !row.upstreamSessionId || !row.upstreamSessionTokenEnc) {
+        continue;
+      }
+      const upstreamSessionToken = decryptSecret(row.upstreamSessionTokenEnc, this.masterKey);
+      if (!upstreamSessionToken) continue;
+      const { upstreamSessionTokenEnc: _ignored, ...rest } = row;
+      slots.push({ ...rest, upstreamSessionToken });
+    }
+    return slots;
+  }
+
+  upsertSessionSlot(slot) {
+    if (!slot || !slot.id || !slot.upstreamSessionId || !slot.upstreamSessionToken) return;
+    const rows = Array.isArray(this.state.sessionSlots) ? this.state.sessionSlots : [];
+    const row = {
+      id: String(slot.id),
+      ownerId: String(slot.ownerId || 'admin'),
+      sessionId: String(slot.sessionId || ''),
+      planId: String(slot.planId || ''),
+      upstreamSessionId: String(slot.upstreamSessionId),
+      upstreamSessionTokenEnc: encryptSecret(String(slot.upstreamSessionToken), this.masterKey),
+      pushUrl: String(slot.pushUrl || ''),
+      email: slot.email || null,
+      hasSession: Boolean(slot.hasSession),
+      expiresAt: Number(slot.expiresAt) || 0,
+      updatedAt: nowIso()
+    };
+    const index = rows.findIndex((item) => item?.id === row.id);
+    if (index >= 0) rows[index] = row;
+    else rows.push(row);
+    this.state.sessionSlots = rows.slice(-500);
+    this.save();
+  }
+
+  deleteSessionSlot(id) {
+    const cleanId = String(id || '');
+    if (!cleanId || !Array.isArray(this.state.sessionSlots)) return;
+    const next = this.state.sessionSlots.filter((item) => item?.id !== cleanId);
+    if (next.length === this.state.sessionSlots.length) return;
+    this.state.sessionSlots = next;
+    this.save();
+  }
+
+  pruneSessionSlots(now = Date.now()) {
+    if (!Array.isArray(this.state.sessionSlots)) {
+      this.state.sessionSlots = [];
+      return;
+    }
+    const next = this.state.sessionSlots.filter((item) => Number(item?.expiresAt) > now);
+    if (next.length !== this.state.sessionSlots.length) {
+      this.state.sessionSlots = next;
+      this.save();
+    }
   }
 
   getSanitizedSettings() {

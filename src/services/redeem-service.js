@@ -383,8 +383,9 @@ export class RedeemService {
     this.upstream = upstream;
     this.gptUpstream = gptUpstream;
     this.telegram = telegram;
-    // 临时会话槽位缓存（内存存储，不落盘 Cookie 明文；30 分钟过期）
-    this.slots = new Map();
+    // 临时会话槽位：内存索引 + 加密持久化，避免部署/重启后已授权的会话位立即丢失。
+    // 这里不保存 Cookie；仅短暂保存上游会话位映射，随 30 分钟 TTL 自动清理。
+    this.slots = this._restoreSlots();
     this.cloudLoginRelays = new Map();
     this._cloudStatusCache = { at: 0, value: null };
     this.pollers = new Map();
@@ -393,6 +394,62 @@ export class RedeemService {
     this._orderGate = { active: 0, queue: [], lastDispatchAt: 0, nextDispatchAt: 0, timer: null };
     this._cleanupTimer = setInterval(() => this._cleanupSlots(), 60_000);
     this._cleanupTimer.unref?.();
+  }
+
+  _restoreSlots() {
+    const restored = new Map();
+    if (typeof this.db.listSessionSlots !== 'function') return restored;
+    const now = Date.now();
+    let rows = [];
+    try {
+      rows = this.db.listSessionSlots();
+    } catch {
+      rows = [];
+    }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (!row || !row.id || !row.upstreamSessionId || !row.upstreamSessionToken) continue;
+      const expiresAt = Number(row.expiresAt);
+      if (!Number.isFinite(expiresAt) || expiresAt <= now) continue;
+      restored.set(row.id, {
+        id: row.id,
+        ownerId: row.ownerId || 'admin',
+        sessionId: row.sessionId || '',
+        planId: row.planId || '',
+        upstreamSessionId: row.upstreamSessionId,
+        upstreamSessionToken: row.upstreamSessionToken,
+        pushUrl: row.pushUrl || '',
+        email: row.email || null,
+        hasSession: Boolean(row.hasSession),
+        expiresAt
+      });
+    }
+    if (typeof this.db.pruneSessionSlots === 'function') {
+      try {
+        this.db.pruneSessionSlots(now);
+      } catch {
+        // Best-effort cleanup; a damaged legacy row must not prevent the service from starting.
+      }
+    }
+    return restored;
+  }
+
+  _persistSlot(slot) {
+    if (!slot || typeof this.db.upsertSessionSlot !== 'function') return;
+    try {
+      this.db.upsertSessionSlot(slot);
+    } catch {
+      // Persistence is a recovery aid; keep serving from memory if the disk write fails.
+    }
+  }
+
+  _deleteSlot(slotId) {
+    this.slots.delete(slotId);
+    if (typeof this.db.deleteSessionSlot !== 'function') return;
+    try {
+      this.db.deleteSessionSlot(slotId);
+    } catch {
+      // Ignore persistence cleanup errors after the in-memory invalidation.
+    }
   }
 
   _getOrderPacing() {
@@ -504,7 +561,7 @@ export class RedeemService {
   _cleanupSlots() {
     const now = Date.now();
     for (const [id, slot] of this.slots.entries()) {
-      if (slot.expiresAt <= now) this.slots.delete(id);
+      if (slot.expiresAt <= now) this._deleteSlot(id);
     }
     for (const [orderNo, relay] of this.cloudLoginRelays.entries()) {
       if (!relay || relay.expiresAt <= now) this.cloudLoginRelays.delete(orderNo);
@@ -651,7 +708,7 @@ export class RedeemService {
       if (!forceNew && existingSlot.expiresAt > nowMs && existingSlot.hasSession) {
         return { ok: true, reused: true, slot: this._slotClientView(existingSlot, { includeSecret: true }) };
       }
-      this.slots.delete(existingId);
+      this._deleteSlot(existingId);
     }
     const upstreamSlot = await this.upstream.createSessionSlot();
     if (!upstreamSlot.ok) {
@@ -671,6 +728,7 @@ export class RedeemService {
       expiresAt: normalizeSlotExpiresAt(upstreamSlot.expiresAt, Date.now() + SLOT_TTL_MS)
     };
     this.slots.set(localSlotId, slotRecord);
+    this._persistSlot(slotRecord);
     return {
       ok: true,
       slot: this._slotClientView(slotRecord, { includeSecret: true })
@@ -696,7 +754,7 @@ export class RedeemService {
   async uploadManualCookies({ slotId, ownerId = 'admin', email, rawCookies }) {
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
-      if (slot) this.slots.delete(slotId);
+      if (slot) this._deleteSlot(slotId);
       return { ok: false, error: 'SLOT_EXPIRED', message: '当前授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
@@ -731,6 +789,7 @@ export class RedeemService {
     }
     slot.hasSession = true;
     slot.email = finalEmail;
+    this._persistSlot(slot);
     return { ok: true, hasSession: true, email: finalEmail, cookieCount: parsed.cookies.length };
   }
 
@@ -741,7 +800,7 @@ export class RedeemService {
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期，请重新授权 Google 账号' };
     }
     if (slot.expiresAt <= Date.now()) {
-      this.slots.delete(slotId);
+      this._deleteSlot(slotId);
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if (ownerId && (slot.ownerId || 'admin') !== ownerId) {
@@ -758,7 +817,7 @@ export class RedeemService {
       if (!st.ok) {
         const upstreamError = String(st.error || '').toUpperCase();
         if ([404, 410].includes(Number(st.status)) || SLOT_DEAD_UPSTREAM_ERRORS.has(upstreamError)) {
-          this.slots.delete(slotId);
+          this._deleteSlot(slotId);
           return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已失效（会话位过期或已被消费），请重新授权 Google 账号' };
         }
         return { ok: false, error: st.error, message: st.detail || '查询会话状态失败' };
@@ -766,6 +825,7 @@ export class RedeemService {
       if (st.data?.hasSession || st.session?.hasSession || st.session?.email) {
         slot.hasSession = true;
         slot.email = st.session?.email || null;
+        this._persistSlot(slot);
       }
       return { ok: true, ...this._slotClientView(slot) };
     }
@@ -839,7 +899,7 @@ export class RedeemService {
 
     const slot = this.slots.get(slotId);
     if (!slot || slot.expiresAt <= Date.now()) {
-      if (slot) this.slots.delete(slotId);
+      if (slot) this._deleteSlot(slotId);
       return { ok: false, error: 'SLOT_EXPIRED', message: '授权会话已过期（会话位有效期为 30 分钟），请重新授权 Google 账号' };
     }
     if ((slot.ownerId || 'admin') !== actor.id) {
@@ -920,7 +980,7 @@ export class RedeemService {
       const pacing = this._getOrderPacing();
       releaseOrderPermit = await this._acquireOrderExecutionPermit(pacing);
       if (slot.expiresAt <= Date.now()) {
-        this.slots.delete(slotId);
+        this._deleteSlot(slotId);
         slot.submitting = false;
         return { ok: false, error: 'SLOT_EXPIRED', message: '排队期间授权会话已过期，请重新授权 Google 账号' };
       }
@@ -1035,7 +1095,7 @@ export class RedeemService {
       });
 
       // 消费临时会话槽位
-      this.slots.delete(slotId);
+      this._deleteSlot(slotId);
 
       if (!created.ok) {
         const declined = isPaymentDeclineError(created.data, created.detail);

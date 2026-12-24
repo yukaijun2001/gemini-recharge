@@ -18,6 +18,7 @@ const state = {
   slotExpiresAt: 0,
   slotExpired: false,
   slotRecovering: false,
+  slotAllocationSeq: 0,
   extConnected: false,
   extInfo: null,
   extPending: new Map(),
@@ -687,11 +688,13 @@ async function enterStep2({ forceNew = false } = {}) {
   const btn = $('btn-to-step-2');
   btn.disabled = true;
   btn.textContent = '正在分配专属会话位...';
+  const allocationSeq = ++state.slotAllocationSeq;
   try {
     const res = await api('/api/public/session/slot', {
       method: 'POST',
       body: JSON.stringify({ planId: plan.id, ...(forceNew ? { forceNew: true } : {}) })
     });
+    if (allocationSeq !== state.slotAllocationSeq) return;
     applySlotAllocation(res.slot);
 
     if (state.cloudLogin?.enabled) {
@@ -699,6 +702,7 @@ async function enterStep2({ forceNew = false } = {}) {
     }
     setStep(2);
   } catch (err) {
+    if (allocationSeq !== state.slotAllocationSeq) return;
     if (state.cloudLogin?.enabled) {
       // 即使上游会话位暂时不可用，仍允许切换到云端免插件直登模式
       resetSlotUi();
@@ -1080,6 +1084,7 @@ function isSlotExpiredError(err) {
 }
 
 function resetSlotUi() {
+  state.slotAllocationSeq += 1;
   stopSlotPolling();
   stopSlotTtlTimer();
   state.slot = null;
@@ -1144,8 +1149,8 @@ function startSlotTtlTimer() {
   state.slotTtlTimer = setInterval(renderSlotTtl, 1000);
 }
 
-function handleSlotExpired() {
-  if (!state.slot || state.slotExpired) return;
+function handleSlotExpired(slotId = state.slot?.id) {
+  if (!state.slot || !slotId || state.slot.id !== slotId || state.slotExpired) return;
   if ($('panel-step-2')?.classList.contains('hidden')) return;
   state.slotExpired = true;
   stopSlotPolling();
@@ -1172,17 +1177,18 @@ async function reallocateSlot({ quiet = false } = {}) {
 
 function startSlotPolling() {
   stopSlotPolling();
+  const polledSlotId = state.slot?.id;
   const pollOnce = async () => {
-    if (!state.slot || state.slotExpired) return;
+    if (!state.slot || state.slot.id !== polledSlotId || state.slotExpired) return;
     try {
-      const res = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
-      if (!state.slot || state.slotExpired) return;
+      const res = await api(`/api/public/session/${encodeURIComponent(polledSlotId)}`);
+      if (!state.slot || state.slot.id !== polledSlotId || state.slotExpired) return;
       refreshSlotRemaining(res);
       if (res.hasSession && !state.sessionEmail) {
         markSessionReady(res.email || '已同步 Google 会话');
       }
     } catch (err) {
-      if (isSlotExpiredError(err)) handleSlotExpired();
+      if (state.slot?.id === polledSlotId && isSlotExpiredError(err)) handleSlotExpired(polledSlotId);
       /* 其他网络抖动忽略，下一轮重试 */
     }
   };
@@ -1192,13 +1198,16 @@ function startSlotPolling() {
     window.__gpFocusPollBound = true;
     window.addEventListener('focus', () => {
       if (state.slot && !state.slotExpired && !$('panel-step-2')?.classList.contains('hidden')) {
-        api(`/api/public/session/${encodeURIComponent(state.slot.id)}`)
+        const slotId = state.slot.id;
+        api(`/api/public/session/${encodeURIComponent(slotId)}`)
           .then((res) => {
-            if (!state.slot || state.slotExpired) return;
+            if (!state.slot || state.slot.id !== slotId || state.slotExpired) return;
             refreshSlotRemaining(res);
             if (res?.hasSession && !state.sessionEmail) markSessionReady(res.email || '已同步 Google 会话');
           })
-          .catch((err) => { if (isSlotExpiredError(err)) handleSlotExpired(); });
+          .catch((err) => {
+            if (state.slot?.id === slotId && isSlotExpiredError(err)) handleSlotExpired(slotId);
+          });
       }
     });
   }
@@ -1214,6 +1223,7 @@ function markSessionReady(email, { silent = false } = {}) {
 
 async function handleExtSync(email, btn) {
   if (!state.slot) return toast('会话位未初始化', 'bad');
+  const slotId = state.slot.id;
   btn.disabled = true;
   btn.textContent = '授权推送中...';
   try {
@@ -1224,7 +1234,8 @@ async function handleExtSync(email, btn) {
       email
     }, 25000);
     if (pushed?.ok) {
-      const st = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
+      const st = await api(`/api/public/session/${encodeURIComponent(slotId)}`);
+      if (!state.slot || state.slot.id !== slotId) return;
       refreshSlotRemaining(st);
       if (st.hasSession) {
         markSessionReady(st.email || email);
@@ -1242,7 +1253,7 @@ async function handleExtSync(email, btn) {
       );
     }
   } catch (err) {
-    if (isSlotExpiredError(err)) handleSlotExpired();
+    if (state.slot?.id === slotId && isSlotExpiredError(err)) handleSlotExpired(slotId);
     else toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
@@ -1252,6 +1263,7 @@ async function handleExtSync(email, btn) {
 
 async function handleManualCookies() {
   if (!state.slot) return toast('会话位未初始化', 'bad');
+  const slotId = state.slot.id;
   const email = $('manual-email').value.trim();
   const rawCookies = $('manual-cookies').value.trim();
   if (!rawCookies) return toast('请粘贴 Google Cookie 内容', 'bad');
@@ -1259,14 +1271,15 @@ async function handleManualCookies() {
   btn.disabled = true;
   btn.textContent = '校验并绑定中...';
   try {
-    const res = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}/cookies`, {
+    const res = await api(`/api/public/session/${encodeURIComponent(slotId)}/cookies`, {
       method: 'POST',
       body: JSON.stringify({ email, rawCookies })
     });
+    if (!state.slot || state.slot.id !== slotId) return;
     refreshSlotRemaining(res);
     markSessionReady(res.email);
   } catch (err) {
-    if (isSlotExpiredError(err)) handleSlotExpired();
+    if (state.slot?.id === slotId && isSlotExpiredError(err)) handleSlotExpired(slotId);
     else toast(err.message, 'bad');
   } finally {
     btn.disabled = false;
@@ -1276,6 +1289,7 @@ async function handleManualCookies() {
 
 async function handleSubmitRedeem() {
   if (!state.selectedPlan || !state.slot) return;
+  const slotId = state.slot.id;
   const plan = state.selectedPlan;
   const isUpgrade = plan.orderMode && plan.orderMode !== 'new';
   let useExistingCard;
@@ -1301,7 +1315,7 @@ async function handleSubmitRedeem() {
       method: 'POST',
       body: JSON.stringify({
         planId: plan.id,
-        slotId: state.slot.id,
+        slotId,
         countryCode: state.selectedCountry,
         ...(useExistingCard !== undefined ? { useExistingCard } : {}),
         ...(cardLast4 ? { cardLast4 } : {})
@@ -1310,8 +1324,8 @@ async function handleSubmitRedeem() {
     toast('订单已提交，正在为您自动开通订阅', 'ok');
     showLiveOrder(res.order);
   } catch (err) {
-    if (isSlotExpiredError(err)) {
-      handleSlotExpired();
+    if (state.slot?.id === slotId && isSlotExpiredError(err)) {
+      handleSlotExpired(slotId);
       // 用户此刻有明确提交意图：立即换一个新会话位，只需再用插件推送一次账号即可重新提交
       await reallocateSlot();
     } else {
@@ -1521,8 +1535,10 @@ $('btn-to-step-2').addEventListener('click', enterStep2);
 $('btn-back-step-1').addEventListener('click', () => { stopSlotPolling(); setStep(1); });
 $('btn-check-ext-slot')?.addEventListener('click', async () => {
   if (!state.slot) return toast('会话位未初始化', 'bad');
+  const slotId = state.slot.id;
   try {
-    const res = await api(`/api/public/session/${encodeURIComponent(state.slot.id)}`);
+    const res = await api(`/api/public/session/${encodeURIComponent(slotId)}`);
+    if (!state.slot || state.slot.id !== slotId) return;
     refreshSlotRemaining(res);
     if (res.hasSession) {
       markSessionReady(res.email || '已同步 Google 会话');
@@ -1530,7 +1546,7 @@ $('btn-check-ext-slot')?.addEventListener('click', async () => {
       toast('暂未收到插件推送，请点开浏览器右上角扩展点击「推送选中账号」', 'bad');
     }
   } catch (err) {
-    if (isSlotExpiredError(err)) handleSlotExpired();
+    if (state.slot?.id === slotId && isSlotExpiredError(err)) handleSlotExpired(slotId);
     else toast(err.message, 'bad');
   }
 });
