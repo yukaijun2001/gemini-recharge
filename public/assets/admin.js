@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const copyIconSvg = '<svg class="icon-svg icon-svg-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
 const appState = {
   admin: null,
@@ -1264,8 +1265,9 @@ async function loadCards() {
           const isSelected = appState.selectedCardIds.has(c.id);
           return `<tr class="${isSelected ? 'is-selected' : ''}">
           <td class="card-select-cell"><input class="card-select-checkbox" type="checkbox" data-card-select="${esc(c.id)}" aria-label="选择卡片 ${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}" ${isSelected ? 'checked' : ''}></td>
-          <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" title="点击复制完整卡号、有效期和 CVV" aria-label="复制 ${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)} 的完整信息"><strong>${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}</strong><svg class="icon-svg icon-svg-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></td>
-          <td class="mono">${esc(c.exp)}</td>
+          <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" data-copy-field="number" title="点击复制完整卡号" aria-label="复制 ${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)} 完整卡号"><strong>${esc(c.brand.toUpperCase())} ${esc(c.bin)}••••${esc(c.last4)}</strong>${copyIconSvg}</button></td>
+          <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" data-copy-field="exp" title="点击复制有效期" aria-label="复制有效期 ${esc(c.exp)}"><strong>${esc(c.exp)}</strong>${copyIconSvg}</button></td>
+          <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" data-copy-field="cvv" title="点击复制 CVV" aria-label="复制 CVV"><strong>CVV</strong>${copyIconSvg}</button></td>
           <td class="mono">${esc(c.country)}</td>
           <td class="mono">${esc(c.groupTag)}</td>
           <td><strong>${esc(c.usedCount)}</strong> / 1${c.inUseCount ? ` <span class="muted">(占用${c.inUseCount})</span>` : ''}</td>
@@ -1277,7 +1279,7 @@ async function loadCards() {
           </td>
         </tr>`;
         }).join('')
-      : '<tr><td colspan="9" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
+      : '<tr><td colspan="10" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
     renderCardsSelection();
   } catch (err) {
     toast(err.message, 'bad');
@@ -2329,20 +2331,20 @@ document.addEventListener('click', async (e) => {
   const cardCopy = e.target.closest('[data-card-copy]');
   if (cardCopy) {
     const id = cardCopy.dataset.cardCopy;
+    const field = cardCopy.dataset.copyField;
+    const fieldLabels = { number: '完整卡号', exp: '有效期', cvv: 'CVV' };
+    const fieldLabel = fieldLabels[field];
+    if (!fieldLabel) return;
     const originalTitle = cardCopy.title;
     cardCopy.disabled = true;
     cardCopy.setAttribute('aria-busy', 'true');
-    cardCopy.title = '正在读取完整卡片信息…';
+    cardCopy.title = `正在读取${fieldLabel}…`;
     try {
-      const res = await api(`/api/admin/cards/${encodeURIComponent(id)}/reveal`);
-      const card = res.card || {};
-      if (!card.number || !card.exp || !card.cvv) {
-        throw new Error('卡片完整信息不完整，无法复制');
+      const res = await api(`/api/admin/cards/${encodeURIComponent(id)}/reveal?field=${encodeURIComponent(field)}`);
+      if (!res.value) {
+        throw new Error(`${fieldLabel}为空，无法复制`);
       }
-      await copyTextWithToast(
-        `卡号：${card.number}\n有效期：${card.exp}\nCVV：${card.cvv}`,
-        '完整卡片信息'
-      );
+      await copyTextWithToast(res.value, fieldLabel);
     } catch (err) {
       toast(err.message, 'bad');
     } finally {

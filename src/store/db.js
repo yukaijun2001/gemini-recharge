@@ -2064,22 +2064,25 @@ export class PortalDb {
     };
   }
 
-  getCardSecret(id) {
+  getCardField(id, field) {
+    const normalizedField = String(field || '').trim().toLowerCase();
+    if (!['number', 'exp', 'cvv'].includes(normalizedField)) {
+      return { error: 'CARD_FIELD_INVALID' };
+    }
     const card = this.state.cards.find((c) => c.id === id);
     if (!card) return { error: 'CARD_NOT_FOUND' };
 
-    const number = decryptSecret(card.numberEnc, this.masterKey);
-    const cvv = decryptSecret(card.cvvEnc, this.masterKey);
-    if (!number || !cvv) return { error: 'CARD_SECRET_UNAVAILABLE' };
-
-    return {
-      card: {
-        id: card.id,
-        number,
-        exp: card.exp,
-        cvv
-      }
-    };
+    if (normalizedField === 'exp') {
+      return card.exp
+        ? { field: normalizedField, value: card.exp }
+        : { error: 'CARD_SECRET_UNAVAILABLE' };
+    }
+    const value = decryptSecret(
+      normalizedField === 'number' ? card.numberEnc : card.cvvEnc,
+      this.masterKey
+    );
+    if (!value) return { error: 'CARD_SECRET_UNAVAILABLE' };
+    return { field: normalizedField, value };
   }
 
   /**

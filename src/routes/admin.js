@@ -444,7 +444,14 @@ export function mountAdminRoutes({
   app.get('/api/admin/cards/:id/reveal', requireAdmin, (req, res) => {
     res.setHeader('Cache-Control', 'no-store, private');
     res.setHeader('Pragma', 'no-cache');
-    const r = db.getCardSecret(req.params.id);
+    const r = db.getCardField(req.params.id, req.query.field);
+    if (r.error === 'CARD_FIELD_INVALID') {
+      return res.status(400).json({
+        ok: false,
+        error: r.error,
+        message: '仅支持读取卡号（number）、有效期（exp）或 CVV（cvv）'
+      });
+    }
     if (r.error === 'CARD_NOT_FOUND') {
       return res.status(404).json({ ok: false, error: r.error, message: '卡片不存在或已被删除' });
     }
@@ -455,7 +462,7 @@ export function mountAdminRoutes({
         message: '卡片敏感信息无法读取，请检查主密钥配置后重试'
       });
     }
-    return res.json({ ok: true, card: r.card });
+    return res.json({ ok: true, field: r.field, value: r.value });
   });
 
   app.patch('/api/admin/cards/:id', requireAdmin, express.json({ limit: '16kb' }), (req, res) => {

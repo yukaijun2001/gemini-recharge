@@ -490,7 +490,7 @@ test('failed cards are immediately eligible again while manual per-card cooldown
   }
 });
 
-test('card secrets stay out of public listings and are available only through explicit lookup', () => {
+test('card fields stay out of public listings and are revealed one field at a time', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-card-secret-'));
   try {
     const db = new PortalDb({ dataDir: dir });
@@ -509,15 +509,20 @@ test('card secrets stay out of public listings and are available only through ex
     assert.equal('cvvEnc' in publicCards[0], false);
     assert.equal(JSON.stringify(publicCards).includes('4111111111111111'), false);
 
-    assert.deepEqual(db.getCardSecret(added.card.id), {
-      card: {
-        id: added.card.id,
-        number: '4111111111111111',
-        exp: '12/34',
-        cvv: '123'
-      }
+    assert.deepEqual(db.getCardField(added.card.id, 'number'), {
+      field: 'number',
+      value: '4111111111111111'
     });
-    assert.deepEqual(db.getCardSecret('card_missing'), { error: 'CARD_NOT_FOUND' });
+    assert.deepEqual(db.getCardField(added.card.id, 'exp'), {
+      field: 'exp',
+      value: '12/34'
+    });
+    assert.deepEqual(db.getCardField(added.card.id, 'cvv'), {
+      field: 'cvv',
+      value: '123'
+    });
+    assert.deepEqual(db.getCardField(added.card.id, 'invalid'), { error: 'CARD_FIELD_INVALID' });
+    assert.deepEqual(db.getCardField('card_missing', 'number'), { error: 'CARD_NOT_FOUND' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
