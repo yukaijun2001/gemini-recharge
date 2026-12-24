@@ -309,10 +309,16 @@
             <input id="ord-filter-country" class="input input-sm" style="max-width:110px;" placeholder="国家如 JP">
             <input id="ord-filter-q" class="input input-sm" placeholder="搜索订单号 / 成员 / 邮箱 / 套餐 / 尾号">
             <button class="btn btn-ghost btn-sm" id="btn-filter-orders" type="button">筛选</button>
+            <button class="btn btn-danger btn-sm order-batch-delete-btn" id="btn-batch-delete-orders" type="button" disabled>
+              批量删除 <span id="order-selected-count">0</span>
+            </button>
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>订单号</th><th>归属成员</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th></tr></thead>
+              <thead><tr>
+                <th class="order-select-cell"><input id="order-select-all" class="order-select-checkbox" type="checkbox" aria-label="选择当前列表中可删除的全部订单" disabled></th>
+                <th>订单号</th><th>归属成员</th><th>套餐</th><th>邮箱</th><th>国家</th><th>使用卡片 / 绑定尾号</th><th>状态 / 阶段</th><th>创建时间</th><th>操作</th>
+              </tr></thead>
               <tbody id="orders-body"></tbody>
             </table>
           </div>

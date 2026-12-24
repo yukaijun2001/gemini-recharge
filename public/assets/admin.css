@@ -599,18 +599,22 @@ body {
   max-width: 280px;
 }
 
-.card-batch-delete-btn {
+.card-batch-delete-btn,
+.order-batch-delete-btn {
   margin-left: auto;
 }
 
 .table th.card-select-cell,
-.table td.card-select-cell {
+.table td.card-select-cell,
+.table th.order-select-cell,
+.table td.order-select-cell {
   width: 42px;
   padding-left: 14px;
   padding-right: 4px;
 }
 
-.card-select-checkbox {
+.card-select-checkbox,
+.order-select-checkbox {
   width: 17px;
   height: 17px;
   margin: 0;
@@ -619,7 +623,8 @@ body {
   cursor: pointer;
 }
 
-.card-select-checkbox:disabled {
+.card-select-checkbox:disabled,
+.order-select-checkbox:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }

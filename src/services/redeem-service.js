@@ -1754,6 +1754,70 @@ export class RedeemService {
     };
   }
 
+  deleteOrders(orderIds) {
+    const uniqueIds = [...new Set(
+      (Array.isArray(orderIds) ? orderIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )];
+    if (!uniqueIds.length) {
+      return { ok: false, status: 400, error: 'ORDER_IDS_REQUIRED', message: '请先选择要删除的订单' };
+    }
+
+    const foundOrders = uniqueIds
+      .map((id) => this.db.getOrder(id))
+      .filter(Boolean);
+    const foundIds = new Set(foundOrders.map((order) => order.id));
+    const missingIds = uniqueIds.filter((id) => !foundIds.has(id));
+    const activeOrders = foundOrders.filter((order) => ['PENDING', 'SUBMITTING', 'RUNNING'].includes(order.status));
+    if (activeOrders.length) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'ORDERS_IN_PROGRESS',
+        message: `选中的订单中有 ${activeOrders.length} 笔仍在执行中，请先完成或取消后再批量删除`,
+        activeIds: activeOrders.map((order) => order.id),
+        activeOrderNos: activeOrders.map((order) => order.orderNo).filter(Boolean)
+      };
+    }
+    if (!foundOrders.length) {
+      return {
+        ok: true,
+        deletedCount: 0,
+        deletedIds: [],
+        deletedOrderNos: [],
+        missingIds
+      };
+    }
+
+    for (const order of foundOrders) {
+      this._stopPolling(order.id);
+      this._lastLookupSync.delete(order.id);
+    }
+    const result = typeof this.db.deleteOrders === 'function'
+      ? this.db.deleteOrders(foundOrders.map((order) => order.id))
+      : (() => {
+          const deletedIds = [];
+          for (const order of foundOrders) {
+            if (!this.db.deleteOrder(order.id).error) deletedIds.push(order.id);
+          }
+          return { deletedIds };
+        })();
+    if (result.error) {
+      return { ok: false, status: 500, error: result.error, message: '批量删除订单失败' };
+    }
+
+    const deletedIdSet = new Set(result.deletedIds || []);
+    const deletedOrders = foundOrders.filter((order) => deletedIdSet.has(order.id));
+    return {
+      ok: true,
+      deletedCount: deletedOrders.length,
+      deletedIds: deletedOrders.map((order) => order.id),
+      deletedOrderNos: deletedOrders.map((order) => order.orderNo).filter(Boolean),
+      missingIds: [...new Set([...missingIds, ...(result.missingIds || [])])]
+    };
+  }
+
   _checkLowResourceAlerts() {
     const settings = this.db.getRawSettings();
     const cardStats = this.db.getCardStats();

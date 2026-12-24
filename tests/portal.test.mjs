@@ -634,6 +634,57 @@ test('order deletion removes terminal orders, cleans runtime tracking, and rejec
   assert.equal(service.deleteOrder('ord_missing').status, 404);
 });
 
+test('batch order deletion is atomic for active orders and removes selected terminal orders', () => {
+  const orders = new Map([
+    ['ord_done_a', { id: 'ord_done_a', orderNo: 'GM_DONE_A', status: 'SUCCESS', stage: 'SUCCESS' }],
+    ['ord_done_b', { id: 'ord_done_b', orderNo: 'GM_DONE_B', status: 'FAILED', stage: 'FAILED' }],
+    ['ord_active', { id: 'ord_active', orderNo: 'GM_ACTIVE', status: 'RUNNING', stage: 'LOGIN' }]
+  ]);
+  const deletedIds = [];
+  const db = {
+    getOrder(id) {
+      return orders.get(id) || null;
+    },
+    deleteOrders(ids) {
+      const unique = [...new Set(ids)];
+      const removed = [];
+      const missing = [];
+      for (const id of unique) {
+        if (orders.delete(id)) removed.push(id);
+        else missing.push(id);
+      }
+      deletedIds.push(...removed);
+      return { ok: true, deletedCount: removed.length, deletedIds: removed, missingIds: missing };
+    }
+  };
+  const service = new RedeemService({ db, upstream: {}, telegram: {} });
+
+  assert.equal(service.deleteOrders([]).error, 'ORDER_IDS_REQUIRED');
+  const blocked = service.deleteOrders(['ord_done_a', 'ord_active']);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.error, 'ORDERS_IN_PROGRESS');
+  assert.deepEqual(blocked.activeIds, ['ord_active']);
+  assert.deepEqual(deletedIds, []);
+
+  const pollerA = setInterval(() => {}, 60_000);
+  const pollerB = setInterval(() => {}, 60_000);
+  pollerA.unref?.();
+  pollerB.unref?.();
+  service.pollers.set('ord_done_a', pollerA);
+  service.pollers.set('ord_done_b', pollerB);
+  service._lastLookupSync.set('ord_done_a', Date.now());
+  const result = service.deleteOrders(['ord_done_a', 'ord_done_b', 'ord_done_b', 'ord_missing']);
+  assert.equal(result.ok, true);
+  assert.equal(result.deletedCount, 2);
+  assert.deepEqual(result.deletedIds, ['ord_done_a', 'ord_done_b']);
+  assert.deepEqual(result.deletedOrderNos, ['GM_DONE_A', 'GM_DONE_B']);
+  assert.deepEqual(result.missingIds, ['ord_missing']);
+  assert.equal(service.pollers.has('ord_done_a'), false);
+  assert.equal(service.pollers.has('ord_done_b'), false);
+  assert.equal(service._lastLookupSync.has('ord_done_a'), false);
+  assert.equal(orders.has('ord_active'), true);
+});
+
 test('logged-in members can operate their own 3DS order but cannot operate another member order', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-3ds-member-access-'));
   const originalAdminPass = process.env.ADMIN_PASS;

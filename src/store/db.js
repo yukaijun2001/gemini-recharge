@@ -2389,11 +2389,36 @@ export class PortalDb {
   }
 
   deleteOrder(id) {
-    const idx = this.state.orders.findIndex((o) => o.id === id);
-    if (idx < 0) return { error: 'ORDER_NOT_FOUND' };
-    this.state.orders.splice(idx, 1);
-    this.save();
+    const result = this.deleteOrders([id]);
+    if (!result.deletedCount) return { error: 'ORDER_NOT_FOUND' };
     return { ok: true };
+  }
+
+  deleteOrders(ids) {
+    const uniqueIds = [...new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )];
+    if (!uniqueIds.length) return { error: 'ORDER_IDS_REQUIRED' };
+
+    const selected = new Set(uniqueIds);
+    const deleted = new Set();
+    this.state.orders = this.state.orders.filter((order) => {
+      if (!selected.has(order.id)) return true;
+      deleted.add(order.id);
+      return false;
+    });
+    const deletedIds = uniqueIds.filter((id) => deleted.has(id));
+    const missingIds = uniqueIds.filter((id) => !deleted.has(id));
+    if (deletedIds.length) this.save();
+
+    return {
+      ok: true,
+      deletedCount: deletedIds.length,
+      deletedIds,
+      missingIds
+    };
   }
 
   // ---------------- TG Logs & Dashboard Stats ----------------

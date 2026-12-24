@@ -8,6 +8,7 @@ const appState = {
   cards: [],
   selectedCardIds: new Set(),
   orders: [],
+  selectedOrderIds: new Set(),
   users: [],
   settings: null
 };
@@ -714,6 +715,34 @@ $('btn-sync-plans').addEventListener('click', async () => {
 });
 
 // ---------- 4. Orders ----------
+function isOrderDeletable(order) {
+  return Boolean(order) && !['PENDING', 'RUNNING', 'SUBMITTING'].includes(order.status);
+}
+
+function renderOrdersSelection() {
+  const selected = appState.selectedOrderIds;
+  const deletableOrders = appState.orders.filter(isOrderDeletable);
+  const deletableIds = new Set(deletableOrders.map((order) => order.id));
+  appState.selectedOrderIds = new Set([...selected].filter((id) => deletableIds.has(id)));
+
+  document.querySelectorAll('#orders-body [data-order-select]').forEach((checkbox) => {
+    const isSelected = appState.selectedOrderIds.has(checkbox.dataset.orderSelect);
+    checkbox.checked = isSelected;
+    checkbox.closest('tr')?.classList.toggle('is-selected', isSelected);
+  });
+
+  const total = deletableOrders.length;
+  const selectedCount = appState.selectedOrderIds.size;
+  const selectAll = $('order-select-all');
+  if (selectAll) {
+    selectAll.disabled = total === 0;
+    selectAll.checked = total > 0 && selectedCount === total;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < total;
+  }
+  $('order-selected-count').textContent = String(selectedCount);
+  $('btn-batch-delete-orders').disabled = selectedCount === 0;
+}
+
 async function loadOrders() {
   try {
     const qs = new URLSearchParams({
@@ -724,15 +753,20 @@ async function loadOrders() {
     });
     const res = await api(`/api/admin/orders?${qs}`);
     appState.orders = res.orders || [];
+    const deletableIds = new Set(appState.orders.filter(isOrderDeletable).map((order) => order.id));
+    appState.selectedOrderIds = new Set([...appState.selectedOrderIds].filter((id) => deletableIds.has(id)));
     $('orders-body').innerHTML = appState.orders.length
       ? appState.orders.map((o) => {
+        const canDelete = isOrderDeletable(o);
+        const isSelected = appState.selectedOrderIds.has(o.id);
         const isGpt = (o.serviceType || 'gemini') === 'gpt';
         const modeMap = { new: '新购', upgrade_annual: '升级年付', upgrade_ultra: '升级Ultra' };
         const modeLabel = isGpt
           ? '<span class="pill pill-ok">GPT</span>'
           : `<span class="pill pill-info">${esc(modeMap[o.orderMode || 'new'] || '新购')}${o.useExistingCard ? ' · 已有卡' : ''}</span>`;
         const boundLast4 = o.boundCardLast4 || (String(o.cardMasked || '').match(/(\d{4})\b/)?.[1] || '');
-        return `<tr>
+        return `<tr class="${isSelected ? 'is-selected' : ''}">
+          <td class="order-select-cell"><input class="order-select-checkbox" type="checkbox" data-order-select="${esc(o.id)}" aria-label="选择订单 ${esc(o.orderNo)}" ${canDelete ? '' : 'disabled title="进行中的订单不可删除"'} ${isSelected ? 'checked' : ''}></td>
           <td class="mono"><strong>${esc(o.orderNo)}</strong></td>
           <td><span class="pill ${o.ownerRole === 'member' ? 'pill-info' : 'pill-muted'}">${esc(o.ownerName || 'admin')}</span></td>
           <td><div>${esc(o.planName)}</div><div style="margin-top:3px;">${modeLabel}</div></td>
@@ -760,11 +794,12 @@ async function loadOrders() {
             ${o.status === 'RUNNING' && o.stage === 'AWAITING_3DS' ? `<button class="btn btn-primary btn-xs" data-ord-3ds="${esc(o.id)}">人工 3DS 验证</button>` : ''}
             <button class="btn btn-ghost btn-xs" data-ord-detail="${esc(o.id)}">详情</button>
             ${['RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-secondary btn-xs" data-ord-sync="${esc(o.id)}">同步</button><button class="btn btn-danger btn-xs" data-ord-cancel="${esc(o.id)}">取消</button>` : ''}
-            ${!['PENDING', 'RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-danger btn-xs" data-ord-del="${esc(o.id)}" title="一键删除该订单记录">一键删除</button>` : ''}
+            ${canDelete ? `<button class="btn btn-danger btn-xs" data-ord-del="${esc(o.id)}" title="一键删除该订单记录">一键删除</button>` : ''}
           </td>
         </tr>`;
       }).join('')
-      : '<tr><td colspan="9" class="muted">暂无开通订单</td></tr>';
+      : '<tr><td colspan="10" class="muted">暂无开通订单</td></tr>';
+    renderOrdersSelection();
   } catch (err) {
     toast(err.message, 'bad');
   }
@@ -773,6 +808,32 @@ async function loadOrders() {
 $('btn-load-orders').addEventListener('click', loadOrders);
 $('btn-filter-orders').addEventListener('click', loadOrders);
 $('ord-filter-owner')?.addEventListener('change', loadOrders);
+
+$('btn-batch-delete-orders').addEventListener('click', async () => {
+  const ids = [...appState.selectedOrderIds];
+  if (!ids.length) return;
+  if (!confirm(`确认批量删除选中的 ${ids.length} 笔订单？删除后订单记录将无法恢复。`)) return;
+
+  const btn = $('btn-batch-delete-orders');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/admin/orders/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids })
+    });
+    appState.selectedOrderIds.clear();
+    if (r.deletedCount > 0) {
+      const missingHint = r.missingIds?.length ? `，另有 ${r.missingIds.length} 笔已不存在` : '';
+      toast(`已批量删除 ${r.deletedCount} 笔订单${missingHint}`, 'ok');
+    } else {
+      toast('选中的订单已不存在，列表已刷新', 'info');
+    }
+    await loadOrders();
+  } catch (err) {
+    toast(err.message, 'bad');
+    renderOrdersSelection();
+  }
+});
 
 function openRegionConfirmModal(orderId) {
   const cached = appState.orders.find((x) => x.id === orderId) || { id: orderId, orderNo: orderId };
@@ -2191,20 +2252,39 @@ $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
 
 document.addEventListener('change', (e) => {
-  const selectAll = e.target.closest('#card-select-all');
-  if (selectAll) {
+  const cardSelectAll = e.target.closest('#card-select-all');
+  if (cardSelectAll) {
     appState.selectedCardIds.clear();
-    if (selectAll.checked) {
+    if (cardSelectAll.checked) {
       appState.cards.forEach((card) => appState.selectedCardIds.add(card.id));
     }
     renderCardsSelection();
     return;
   }
 
-  const rowCheckbox = e.target.closest('[data-card-select]');
-  if (!rowCheckbox) return;
-  const id = rowCheckbox.dataset.cardSelect;
-  if (rowCheckbox.checked) appState.selectedCardIds.add(id);
+  const orderSelectAll = e.target.closest('#order-select-all');
+  if (orderSelectAll) {
+    appState.selectedOrderIds.clear();
+    if (orderSelectAll.checked) {
+      appState.orders.filter(isOrderDeletable).forEach((order) => appState.selectedOrderIds.add(order.id));
+    }
+    renderOrdersSelection();
+    return;
+  }
+
+  const orderCheckbox = e.target.closest('[data-order-select]');
+  if (orderCheckbox) {
+    const id = orderCheckbox.dataset.orderSelect;
+    if (orderCheckbox.checked) appState.selectedOrderIds.add(id);
+    else appState.selectedOrderIds.delete(id);
+    renderOrdersSelection();
+    return;
+  }
+
+  const cardCheckbox = e.target.closest('[data-card-select]');
+  if (!cardCheckbox) return;
+  const id = cardCheckbox.dataset.cardSelect;
+  if (cardCheckbox.checked) appState.selectedCardIds.add(id);
   else appState.selectedCardIds.delete(id);
   renderCardsSelection();
 });

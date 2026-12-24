@@ -498,6 +498,12 @@ export function mountAdminRoutes({
     return res.json({ orders });
   });
 
+  app.post('/api/admin/orders/batch-delete', requireAdmin, express.json({ limit: '256kb' }), (req, res) => {
+    const r = redeemService.deleteOrders(req.body?.ids);
+    if (r.error) return res.status(r.status || 500).json(r);
+    return res.json(r);
+  });
+
   app.get('/api/admin/orders/:id', requireAdmin, (req, res) => {
     const order = db.getOrder(req.params.id);
     if (!order) return res.status(404).json({ error: 'ORDER_NOT_FOUND' });
