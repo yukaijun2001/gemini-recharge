@@ -614,8 +614,8 @@ export function mountAdminRoutes({
   });
 
   app.delete('/api/admin/orders/:id', requireAdmin, (req, res) => {
-    const r = db.deleteOrder(req.params.id);
-    if (r.error) return res.status(404).json(r);
+    const r = redeemService.deleteOrder(req.params.id);
+    if (r.error) return res.status(r.status || 500).json(r);
     return res.json(r);
   });
 

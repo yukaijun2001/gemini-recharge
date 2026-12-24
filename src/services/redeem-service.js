@@ -1727,6 +1727,33 @@ export class RedeemService {
     return { ok: true, order: updated };
   }
 
+  deleteOrder(orderId) {
+    const order = this.db.getOrder(orderId);
+    if (!order) {
+      return { ok: false, status: 404, error: 'ORDER_NOT_FOUND', message: '订单不存在或已被删除' };
+    }
+    if (['PENDING', 'SUBMITTING', 'RUNNING'].includes(order.status)) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'ORDER_IN_PROGRESS',
+        message: '订单仍在执行中，请先完成或取消订单后再删除'
+      };
+    }
+
+    this._stopPolling(order.id);
+    this._lastLookupSync.delete(order.id);
+    const result = this.db.deleteOrder(order.id);
+    if (result.error) {
+      return { ok: false, status: 404, error: result.error, message: '订单不存在或已被删除' };
+    }
+    return {
+      ok: true,
+      deletedId: order.id,
+      deletedOrderNo: order.orderNo
+    };
+  }
+
   _checkLowResourceAlerts() {
     const settings = this.db.getRawSettings();
     const cardStats = this.db.getCardStats();

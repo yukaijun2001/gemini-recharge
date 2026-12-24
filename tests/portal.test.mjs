@@ -591,6 +591,49 @@ test('member 3DS actions are recorded as user operations instead of admin operat
   assert.equal(updatedOrder.events[0].detail, '订单用户 Alice 执行人工 3DS：点击验证继续');
 });
 
+test('order deletion removes terminal orders, cleans runtime tracking, and rejects active orders', () => {
+  const orders = new Map([
+    ['ord_pending', { id: 'ord_pending', orderNo: 'GM_PENDING', status: 'PENDING' }],
+    ['ord_submitting', { id: 'ord_submitting', orderNo: 'GM_SUBMITTING', status: 'SUBMITTING' }],
+    ['ord_running', { id: 'ord_running', orderNo: 'GM_RUNNING', status: 'RUNNING' }],
+    ['ord_done', { id: 'ord_done', orderNo: 'GM_DONE', status: 'SUCCESS' }]
+  ]);
+  const deletedIds = [];
+  const db = {
+    getOrder(id) {
+      return orders.get(id) || null;
+    },
+    deleteOrder(id) {
+      if (!orders.has(id)) return { error: 'ORDER_NOT_FOUND' };
+      orders.delete(id);
+      deletedIds.push(id);
+      return { ok: true };
+    }
+  };
+  const service = new RedeemService({ db, upstream: {}, telegram: {} });
+  for (const id of ['ord_pending', 'ord_submitting', 'ord_running']) {
+    const result = service.deleteOrder(id);
+    assert.equal(result.status, 409);
+    assert.equal(result.error, 'ORDER_IN_PROGRESS');
+  }
+  assert.deepEqual(deletedIds, []);
+
+  const poller = setInterval(() => {}, 60_000);
+  poller.unref?.();
+  service.pollers.set('ord_done', poller);
+  service._lastLookupSync.set('ord_done', Date.now());
+  const result = service.deleteOrder('ord_done');
+  assert.deepEqual(result, {
+    ok: true,
+    deletedId: 'ord_done',
+    deletedOrderNo: 'GM_DONE'
+  });
+  assert.equal(orders.has('ord_done'), false);
+  assert.equal(service.pollers.has('ord_done'), false);
+  assert.equal(service._lastLookupSync.has('ord_done'), false);
+  assert.equal(service.deleteOrder('ord_missing').status, 404);
+});
+
 test('logged-in members can operate their own 3DS order but cannot operate another member order', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-3ds-member-access-'));
   const originalAdminPass = process.env.ADMIN_PASS;

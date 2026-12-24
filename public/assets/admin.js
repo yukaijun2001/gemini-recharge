@@ -760,7 +760,7 @@ async function loadOrders() {
             ${o.status === 'RUNNING' && o.stage === 'AWAITING_3DS' ? `<button class="btn btn-primary btn-xs" data-ord-3ds="${esc(o.id)}">人工 3DS 验证</button>` : ''}
             <button class="btn btn-ghost btn-xs" data-ord-detail="${esc(o.id)}">详情</button>
             ${['RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-secondary btn-xs" data-ord-sync="${esc(o.id)}">同步</button><button class="btn btn-danger btn-xs" data-ord-cancel="${esc(o.id)}">取消</button>` : ''}
-            ${!['RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-danger btn-xs" data-ord-del="${esc(o.id)}">删</button>` : ''}
+            ${!['PENDING', 'RUNNING', 'SUBMITTING'].includes(o.status) ? `<button class="btn btn-danger btn-xs" data-ord-del="${esc(o.id)}" title="一键删除该订单记录">一键删除</button>` : ''}
           </td>
         </tr>`;
       }).join('')
@@ -2413,12 +2413,19 @@ document.addEventListener('click', async (e) => {
 
   const ordDel = e.target.closest('[data-ord-del]');
   if (ordDel) {
-    if (!confirm('确认删除该订单记录？')) return;
+    if (ordDel.disabled) return;
+    ordDel.disabled = true;
+    ordDel.textContent = '删除中…';
     try {
-      await api(`/api/admin/orders/${encodeURIComponent(ordDel.dataset.ordDel)}`, { method: 'DELETE' });
-      toast('订单记录已删除', 'ok');
-      loadOrders();
-    } catch (err) { toast(err.message, 'bad'); }
+      const r = await api(`/api/admin/orders/${encodeURIComponent(ordDel.dataset.ordDel)}`, { method: 'DELETE' });
+      appState.orders = appState.orders.filter((o) => o.id !== ordDel.dataset.ordDel);
+      toast(r.deletedOrderNo ? `订单 ${r.deletedOrderNo} 已删除` : '订单已删除', 'ok');
+      await loadOrders();
+    } catch (err) {
+      ordDel.disabled = false;
+      ordDel.textContent = '一键删除';
+      toast(err.message, 'bad');
+    }
     return;
   }
 
