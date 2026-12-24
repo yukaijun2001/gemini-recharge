@@ -924,7 +924,7 @@ function openThreeDsModal(orderId) {
       <div class="three-ds-actions">
         <button id="tds-btn-click-continue" class="btn btn-primary btn-sm" type="button">点击验证（打开银行页）</button>
         <button id="tds-btn-continue" class="btn btn-secondary btn-sm" type="button">已完成验证 · 继续订阅</button>
-        <a class="btn btn-secondary btn-sm" href="/novnc?scope=${novncScope}" target="_blank" rel="noopener">打开独立人工验证浏览器</a>
+        <a class="btn btn-secondary btn-sm" href="/novnc?scope=${novncScope}" target="_blank" rel="noopener">打开人工验证工作台</a>
         <button id="tds-btn-refresh" class="btn btn-ghost btn-sm" type="button">刷新画面</button>
         <button id="tds-btn-cancel" class="btn btn-danger btn-sm" type="button">取消验证</button>
       </div>

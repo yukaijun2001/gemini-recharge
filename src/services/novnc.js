@@ -121,10 +121,10 @@ export class NovncService {
     throw new NovncServiceError(503, 'NOVNC_UNAVAILABLE', '远程浏览器服务鉴权失败，请稍后重试');
   }
 
-  async getOrCreateSession({ ownerId, scope, label }) {
+  async getOrCreateSession({ ownerId, scope, label, startUrl }) {
     const data = await this.requestJson('/sessions', {
       method: 'POST',
-      body: { ownerId, scope, label }
+      body: { ownerId, scope, label, ...(startUrl ? { startUrl } : {}) }
     });
     if (!data?.session?.id) {
       throw new NovncServiceError(502, 'NOVNC_BAD_RESPONSE', '远程浏览器控制器返回了无效会话');
@@ -146,6 +146,14 @@ export class NovncService {
       method: 'POST',
       body: payload
     });
+  }
+
+  async navigateSession(id, url) {
+    const data = await this.requestJson(`/sessions/${encodeURIComponent(id)}/navigate`, {
+      method: 'POST',
+      body: { url }
+    });
+    return data?.url || null;
   }
 
   async destroySession(id) {

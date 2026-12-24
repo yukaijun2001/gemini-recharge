@@ -178,4 +178,21 @@ export function mountNovncRoutes({ app, db, novncService, publicDir }) {
       return sendNovncError(res, error);
     }
   });
+
+  app.post('/api/public/novnc/session/:id/navigate', requireAuth, limiter, express.json({ limit: '4kb' }), async (req, res) => {
+    try {
+      if (!novncService?.configured) {
+        throw new NovncServiceError(503, 'NOVNC_NOT_CONFIGURED', '远程浏览器服务尚未部署');
+      }
+      await ownedSession(req, req.params.id);
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        throw new NovncServiceError(400, 'URL_REQUIRED', '请输入要打开的网址');
+      }
+      const opened = await novncService.navigateSession(req.params.id, url);
+      return res.json({ ok: true, url: opened });
+    } catch (error) {
+      return sendNovncError(res, error);
+    }
+  });
 }

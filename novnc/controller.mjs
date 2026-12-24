@@ -21,6 +21,7 @@ const MAX_LIFETIME_MS = Math.max(300_000, Number(process.env.NOVNC_MAX_LIFETIME_
 const DISPLAY_START = 100;
 const VIEWPORT = { width: 1440, height: 900 };
 const DEBUG = /^(1|true|yes)$/i.test(String(process.env.NOVNC_DEBUG || ''));
+const START_PAGE_URL = `http://127.0.0.1:${PORT}/start`;
 const REMOTE_KEYS = new Set([
   'Escape', 'Tab', 'Return', 'BackSpace', 'Delete', 'Home', 'End',
   'Left', 'Right', 'Up', 'Down', 'Page_Up', 'Page_Down',
@@ -74,6 +75,27 @@ function cleanLabel(value, field, maxLength = 80) {
   return text;
 }
 
+function cleanHttpUrl(value, field = 'url') {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (raw.length > 2048) throw new HttpError(400, 'INVALID_URL', `${field} 过长`);
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'INVALID_URL', `${field} 不是有效的网址，请以 http:// 或 https:// 开头`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HttpError(400, 'INVALID_URL', `${field} 仅支持 http:// 或 https:// 地址`);
+  }
+  return parsed.toString();
+}
+
+function sleepSync(ms) {
+  const lock = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(lock, 0, 0, ms);
+}
+
 function remoteInputEnv(session) {
   return {
     PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -115,6 +137,80 @@ function sendRemoteInput(session, body) {
     throw new HttpError(503, 'NOVNC_INPUT_FAILED', '发送快捷按键到远程浏览器失败');
   }
 }
+
+function navigateRemote(session, rawUrl) {
+  const target = cleanHttpUrl(rawUrl);
+  if (!target) throw new HttpError(400, 'INVALID_URL', '请输入要打开的网址（http:// 或 https://）');
+  const env = remoteInputEnv(session);
+  const run = (args, timeout) => {
+    const result = spawnSync('xdotool', args, { env, encoding: 'utf8', timeout });
+    if (result.error || result.status !== 0) {
+      throw new HttpError(503, 'NOVNC_INPUT_FAILED', '远程浏览器打开网址失败，请稍后重试');
+    }
+  };
+  run(['key', '--clearmodifiers', 'ctrl+l'], 5_000);
+  sleepSync(160);
+  run(['type', '--clearmodifiers', '--delay', '12', '--', target], 12_000);
+  sleepSync(160);
+  run(['key', '--clearmodifiers', 'Return'], 5_000);
+  return target;
+}
+
+const START_PAGE_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>人工验证工作台 · 独立浏览器起始页</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; font-family: -apple-system, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; background: #f6f7f9; color: #0f172a; display: flex; align-items: center; justify-content: center; padding: 32px; }
+    .card { width: min(720px, 100%); background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; padding: 36px 36px 30px; box-shadow: 0 18px 50px rgba(15, 23, 42, .08); }
+    h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -.01em; }
+    p { margin: 0 0 22px; color: #475569; line-height: 1.65; font-size: 14px; }
+    .bar { display: flex; gap: 10px; margin-bottom: 22px; }
+    input { flex: 1; min-width: 0; height: 44px; border: 1px solid #cbd5e1; border-radius: 12px; padding: 0 14px; font-size: 15px; outline: none; }
+    input:focus { border-color: #0052ff; box-shadow: 0 0 0 3px rgba(0, 82, 255, .14); }
+    button { height: 44px; padding: 0 20px; border: 0; border-radius: 12px; background: #0052ff; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #0043d6; }
+    .links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    a.link { display: block; padding: 13px 16px; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a; text-decoration: none; font-size: 14px; font-weight: 600; background: #f8fafc; }
+    a.link:hover { border-color: #0052ff; color: #0052ff; background: #fff; }
+    a.link small { display: block; margin-top: 3px; color: #64748b; font-weight: 400; font-size: 12px; }
+    .tip { margin: 22px 0 0; padding: 12px 14px; border-radius: 12px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 13px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>人工验证工作台 · 独立浏览器</h1>
+    <p>这里是一个独立的隔离 Chromium 会话。可在下方输入网址打开任意页面；如需处理订单的 3DS 验证，请回到验证工作台查看实时验证画面。</p>
+    <div class="bar">
+      <input id="url" type="text" placeholder="输入网址，例如 accounts.google.com" autocomplete="off" spellcheck="false" autofocus>
+      <button id="go" type="button">打开</button>
+    </div>
+    <div class="links">
+      <a class="link" href="https://accounts.google.com/">Google 账号登录<small>accounts.google.com</small></a>
+      <a class="link" href="https://one.google.com/">Google One<small>one.google.com</small></a>
+      <a class="link" href="https://pay.google.com/">Google Pay<small>pay.google.com</small></a>
+      <a class="link" href="https://www.google.com/">Google 搜索<small>www.google.com</small></a>
+    </div>
+    <p class="tip">提示：本浏览器与门户账号、订单任务相互独立，在这里的登录或操作不会自动同步到订单流程。</p>
+  </main>
+  <script>
+    var input = document.getElementById('url');
+    function go() {
+      var value = input.value.trim();
+      if (!value) return;
+      if (!/^https?:\\/\\//i.test(value)) value = 'https://' + value;
+      location.href = value;
+    }
+    document.getElementById('go').addEventListener('click', go);
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); go(); }
+    });
+  </script>
+</body>
+</html>`;
 
 function sendJson(res, status, payload) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -179,6 +275,7 @@ function publicSession(session) {
     ownerId: session.ownerId,
     scope: session.scope,
     label: session.label,
+    startUrl: session.startUrl || START_PAGE_URL,
     vncPassword: session.vncPassword,
     viewport: session.viewport,
     createdAt: session.createdAt,
@@ -396,7 +493,8 @@ async function launchSession(session) {
   });
   spawnTracked(session, 'chromium', 'chromium', [
     '--no-sandbox',
-    '--disable-setuid-sandbox',
+    // Docker 内无用户命名空间沙箱可用；test-type 同时隐藏 Chromium 的“不受支持参数”提示条
+    '--test-type',
     '--disable-dev-shm-usage',
     '--disable-gpu',
     '--disable-background-networking',
@@ -410,7 +508,7 @@ async function launchSession(session) {
     `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
     '--window-position=0,0',
     '--new-window',
-    'about:blank'
+    session.startUrl || START_PAGE_URL
   ], {
     env: browserEnv,
     ...browserIdentity
@@ -488,6 +586,7 @@ async function createOrGetSession(body) {
     const ownerId = cleanText(body.ownerId, 'ownerId', 128);
     const scope = cleanText(body.scope || 'workspace', 'scope', 160);
     const label = cleanLabel(body.label || '远程浏览器', 'label', 80);
+    const startUrl = cleanHttpUrl(body.startUrl) || START_PAGE_URL;
     const key = sha256(`${ownerId}\u0000${scope}`);
     const existing = sessionsByKey.get(key);
     if (existing && existing.alive && !existing.closing) {
@@ -513,6 +612,7 @@ async function createOrGetSession(body) {
       ownerId,
       scope,
       label,
+      startUrl,
       display,
       browserUid: 20000 + display,
       browserGid: 20000 + display,
@@ -626,6 +726,17 @@ async function handleHttp(req, res) {
     });
   }
 
+  if ((url.pathname === '/start' || url.pathname === '/start/') && req.method === 'GET') {
+    const body = Buffer.from(START_PAGE_HTML, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    return res.end(body);
+  }
+
   if (url.pathname === '/bootstrap' && req.method === 'POST') {
     if (!(await isBootstrapPeer(req))) {
       return sendJson(res, 403, { ok: false, error: 'BOOTSTRAP_FORBIDDEN' });
@@ -658,6 +769,24 @@ async function handleHttp(req, res) {
 
   const match = /^\/sessions\/([A-Za-z0-9_-]{16,64})$/.exec(url.pathname);
   const inputMatch = /^\/sessions\/([A-Za-z0-9_-]{16,64})\/input$/.exec(url.pathname);
+  const navigateMatch = /^\/sessions\/([A-Za-z0-9_-]{16,64})\/navigate$/.exec(url.pathname);
+  if (navigateMatch && req.method === 'POST') {
+    const session = getSession(navigateMatch[1]);
+    if (!session) {
+      return sendJson(res, 404, { ok: false, error: 'NOVNC_SESSION_NOT_FOUND', message: '远程浏览器会话不存在或已关闭' });
+    }
+    try {
+      const body = await readJson(req, 6 * 1024);
+      const target = navigateRemote(session, body?.url);
+      session.lastActivityAt = Date.now();
+      return sendJson(res, 200, { ok: true, url: target });
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return sendJson(res, error.status, { ok: false, error: error.code, message: error.message });
+      }
+      return sendJson(res, 500, { ok: false, error: 'NOVNC_INTERNAL_ERROR', message: '远程浏览器打开网址失败' });
+    }
+  }
   if (inputMatch && req.method === 'POST') {
     const session = getSession(inputMatch[1]);
     if (!session) {

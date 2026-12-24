@@ -81,6 +81,8 @@ export function mountPublicRoutes({ app, db, redeemService }) {
   const cookieLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: '提交 Cookie 过于频繁，请稍后再试' });
   const redeemLimiter = createRateLimiter({ windowMs: 60_000, max: 15, message: '提交开通请求过于频繁，请稍后再试' });
   const lookupLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: '订单查询过于频繁，请稍后再试' });
+  const threeDsLimiter = createRateLimiter({ windowMs: 60_000, max: 180, message: '3DS 验证画面刷新过于频繁，请稍后再试' });
+  const threeDsActionLimiter = createRateLimiter({ windowMs: 60_000, max: 30, message: '3DS 验证操作过于频繁，请稍后再试' });
   const fakeOrderGuard = createMissGuard({
     windowMs: 15 * 60 * 1000,
     maxMisses: 12,
@@ -307,5 +309,69 @@ export function mountPublicRoutes({ app, db, redeemService }) {
       if (synced?.order) order = synced.order;
     }
     return res.json({ ok: true, order: redeemService.publicOrderView(order, { maskEmailField: false }) });
+  });
+
+  function findOwnedOrder(req, orderNo) {
+    const q = String(orderNo || '').trim();
+    if (!q) return null;
+    const order = db.getOrder(q) || db.getOrder(q.toUpperCase());
+    if (!order) return null;
+    if (req.user.role !== 'admin' && (order.ownerId || 'admin') !== req.user.id) return null;
+    return order;
+  }
+
+  app.get('/api/public/orders/:orderNo/3ds', requireAuth, threeDsLimiter, async (req, res) => {
+    const order = findOwnedOrder(req, req.params.orderNo);
+    if (!order) return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
+    const r = await redeemService.getOrderThreeDs(order.id);
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: redeemService.publicOrderView(r.order, { maskEmailField: false }),
+      upstreamStatus: r.upstreamStatus,
+      threeDs: r.threeDs,
+      canOperate: req.user.role === 'admin'
+    });
+  });
+
+  app.get('/api/public/orders/:orderNo/3ds/screenshot', requireAuth, threeDsLimiter, async (req, res) => {
+    const order = findOwnedOrder(req, req.params.orderNo);
+    if (!order) return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
+    const r = await redeemService.getOrderThreeDsScreenshot(order.id);
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    if (String(req.query.format || '').toLowerCase() === 'base64') {
+      return res.json({
+        ok: true,
+        mimeType: r.mimeType,
+        screenshotVersion: r.screenshotVersion,
+        dataUrl: r.dataUrl
+      });
+    }
+    const raw = String(r.dataUrl || '');
+    const m = raw.match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) {
+      return res.status(502).json({ ok: false, error: 'INVALID_SCREENSHOT_DATA', message: '上游返回的截图格式无效' });
+    }
+    res.setHeader('Content-Type', m[1] || 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(Buffer.from(m[2], 'base64'));
+  });
+
+  app.post('/api/public/orders/:orderNo/3ds/action', requireAuth, threeDsActionLimiter, express.json({ limit: '16kb' }), async (req, res) => {
+    const order = findOwnedOrder(req, req.params.orderNo);
+    if (!order) return res.status(404).json({ ok: false, error: 'ORDER_NOT_FOUND', message: '未找到对应的订单记录' });
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', message: '3DS 验证需由管理员人工完成，请将订单号发给管理员' });
+    }
+    const r = await redeemService.submitOrderThreeDsAction(order.id, req.body ?? {}, {
+      adminUsername: req.user.name || 'admin'
+    });
+    if (!r.ok) return res.status(r.status || 502).json(r);
+    return res.json({
+      ok: true,
+      order: redeemService.publicOrderView(r.order, { maskEmailField: false }),
+      action: r.action,
+      threeDs: r.threeDs
+    });
   });
 }
