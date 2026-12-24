@@ -552,6 +552,72 @@ body {
   border-color: var(--status-info-border);
 }
 
+.admin-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.admin-live-pill.is-live {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border-color: var(--status-ok-border);
+}
+
+.admin-live-pill.is-live .admin-live-dot {
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-ok) 45%, transparent);
+  animation: adminLivePulse 2.2s ease-out infinite;
+}
+
+.admin-live-pill.is-connecting,
+.admin-live-pill.is-reconnecting {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border-color: var(--status-warn-border);
+}
+
+.admin-live-pill.is-paused {
+  background: var(--status-muted-bg, var(--muted));
+  color: var(--muted-foreground);
+  border-color: var(--border);
+}
+
+.admin-live-pill.is-offline {
+  background: var(--status-bad-bg);
+  color: var(--status-bad);
+  border-color: var(--status-bad-border);
+}
+
+@keyframes adminLivePulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-ok) 45%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.lb-mobile-header .admin-live-pill {
+  padding-inline: 8px;
+}
+
+.lb-mobile-header .admin-live-label {
+  display: none;
+}
+
+@media (max-width: 360px) {
+  .lb-mobile-header .lb-mobile-actions > .lb-pill-btn {
+    display: none;
+  }
+}
+
 /* ---------------- Clean Minimalist Data Tables ---------------- */
 .table-wrap {
   overflow-x: auto;

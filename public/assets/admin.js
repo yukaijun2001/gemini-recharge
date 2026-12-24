@@ -11,7 +11,20 @@ const appState = {
   orders: [],
   selectedOrderIds: new Set(),
   users: [],
-  settings: null
+  settings: null,
+  activeTab: 'overview',
+  live: {
+    source: null,
+    status: 'idle',
+    openedOnce: false,
+    refreshTimer: null,
+    fallbackTimer: null,
+    authCheckTimer: null,
+    pending: false,
+    inFlight: false,
+    silentErrors: false,
+    dirtyForms: new Set()
+  }
 };
 
 function esc(s) {
@@ -50,6 +63,7 @@ function cleanReason(raw) {
 }
 
 function toast(msg, kind = 'info') {
+  if (kind === 'bad' && appState.live.silentErrors) return;
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = msg;
@@ -100,6 +114,7 @@ function closeModal() {
   if (dialog) dialog.classList.remove('modal-wide');
   $('modal-backdrop').classList.add('hidden');
   $('modal-body').innerHTML = '';
+  if (appState.live.pending) scheduleAdminLiveRefresh(300);
 }
 
 function statusPill(st) {
@@ -143,6 +158,8 @@ function redirectToNextIfRequested() {
 }
 
 function showSetupScreen() {
+  stopAdminLive();
+  appState.live.dirtyForms.clear();
   $('admin-shell').classList.add('hidden');
   $('auth-screen').classList.remove('hidden');
   $('setup-form')?.classList.remove('hidden');
@@ -155,6 +172,8 @@ function showSetupScreen() {
 }
 
 function showAuthScreen() {
+  stopAdminLive();
+  appState.live.dirtyForms.clear();
   $('admin-shell').classList.add('hidden');
   $('auth-screen').classList.remove('hidden');
   $('setup-form')?.classList.add('hidden');
@@ -167,12 +186,14 @@ function showAuthScreen() {
 }
 
 function showAdminShell(admin) {
+  appState.live.dirtyForms.clear();
   appState.admin = admin;
   $('auth-screen').classList.add('hidden');
   $('admin-shell').classList.remove('hidden');
   renderAdminProfile(admin);
   switchTab('overview');
   checkPortalUpdate({ silent: true });
+  startAdminLive();
 }
 
 function showAuthScreenForTarget() {
@@ -325,6 +346,9 @@ const TAB_LOADERS = {
 };
 
 function switchTab(tab) {
+  appState.activeTab = tab;
+  clearAdminLiveRefreshTimer();
+  appState.live.pending = false;
   document.querySelectorAll('.side-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
   TAB_LOADERS[tab]?.();
@@ -337,6 +361,258 @@ document.addEventListener('click', (e) => {
   const goto = e.target.closest('[data-goto]');
   if (goto) switchTab(goto.dataset.goto);
 });
+
+// ---------- Realtime Admin Sync ----------
+const ADMIN_LIVE_LABELS = {
+  idle: '未连接',
+  connecting: '连接中',
+  live: '实时同步中',
+  reconnecting: '实时重连中',
+  polling: '定时同步中',
+  paused: '同步已暂停',
+  offline: '网络已断开'
+};
+
+function adminLiveVisible() {
+  return Boolean(appState.admin) && !$('admin-shell').classList.contains('hidden');
+}
+
+function markAdminFormDirty(formId) {
+  appState.live.dirtyForms.add(formId);
+}
+
+function markAdminFormClean(formId) {
+  appState.live.dirtyForms.delete(formId);
+}
+
+function hasUnsavedAdminSettings() {
+  return appState.live.dirtyForms.size > 0;
+}
+
+function setAdminLiveStatus(status) {
+  appState.live.status = status;
+  const label = ADMIN_LIVE_LABELS[status] || ADMIN_LIVE_LABELS.idle;
+  const visualClass = status === 'polling' ? 'is-connecting' : `is-${status}`;
+  document.querySelectorAll('[data-admin-live-status]').forEach((el) => {
+    el.classList.remove('is-idle', 'is-connecting', 'is-live', 'is-reconnecting', 'is-paused', 'is-offline');
+    el.classList.add(visualClass);
+    const text = el.querySelector('.admin-live-label');
+    if (text) text.textContent = label;
+    el.title = `后台数据${label}`;
+    el.setAttribute('aria-label', `后台数据${label}`);
+  });
+}
+
+function clearAdminLiveRefreshTimer() {
+  if (appState.live.refreshTimer) {
+    clearTimeout(appState.live.refreshTimer);
+    appState.live.refreshTimer = null;
+  }
+}
+
+function scheduleAdminLiveRefresh(delay = 260) {
+  appState.live.pending = true;
+  clearAdminLiveRefreshTimer();
+  appState.live.refreshTimer = setTimeout(() => {
+    appState.live.refreshTimer = null;
+    refreshAdminLiveNow();
+  }, Math.max(0, Number(delay) || 0));
+}
+
+async function refreshAdminLiveNow() {
+  if (!adminLiveVisible()) return;
+  if (document.hidden) {
+    appState.live.pending = true;
+    setAdminLiveStatus('paused');
+    return;
+  }
+  if (!$('modal-backdrop').classList.contains('hidden') || appState.live.inFlight) {
+    appState.live.pending = true;
+    return;
+  }
+
+  const tab = appState.activeTab || 'overview';
+  if ((tab === 'settings' || tab === 'telegram') && hasUnsavedAdminSettings()) {
+    appState.live.pending = true;
+    if (tab === 'telegram') {
+      appState.live.inFlight = true;
+      const previousSilent = appState.live.silentErrors;
+      appState.live.silentErrors = true;
+      try {
+        await loadTgLogs();
+      } finally {
+        appState.live.silentErrors = previousSilent;
+        appState.live.inFlight = false;
+      }
+    }
+    return;
+  }
+
+  const loader = tab === 'telegram'
+    ? () => Promise.all([loadSettings(), loadTgLogs()])
+    : TAB_LOADERS[tab];
+  if (typeof loader !== 'function') return;
+
+  appState.live.inFlight = true;
+  appState.live.pending = false;
+  const previousSilent = appState.live.silentErrors;
+  appState.live.silentErrors = true;
+  try {
+    await loader();
+  } finally {
+    appState.live.silentErrors = previousSilent;
+    appState.live.inFlight = false;
+    if (appState.live.pending && adminLiveVisible()) scheduleAdminLiveRefresh(80);
+  }
+}
+
+function checkAdminLiveAuth() {
+  if (appState.live.authCheckTimer) return;
+  appState.live.authCheckTimer = setTimeout(async () => {
+    appState.live.authCheckTimer = null;
+    if (!adminLiveVisible() || document.hidden || navigator.onLine === false) return;
+    try {
+      const res = await fetch('/api/admin/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      if (res.status === 401) {
+        stopAdminLive();
+        showAuthScreen();
+        return;
+      }
+      if (!res.ok) return;
+      const me = await res.json();
+      if (me.role !== 'admin' || !me.admin) {
+        stopAdminLive();
+        location.replace('/gemini');
+      }
+    } catch { /* network failures are surfaced by the live status pill */ }
+  }, 1200);
+}
+
+function startAdminLive() {
+  if (!adminLiveVisible()) return;
+  stopAdminLive();
+  const live = appState.live;
+  live.openedOnce = false;
+  live.pending = false;
+  live.inFlight = false;
+  setAdminLiveStatus(navigator.onLine === false ? 'offline' : 'connecting');
+
+  live.fallbackTimer = setInterval(() => {
+    if (!adminLiveVisible()) return;
+    if (document.hidden) {
+      setAdminLiveStatus('paused');
+      return;
+    }
+    scheduleAdminLiveRefresh(0);
+  }, 15_000);
+
+  if (typeof EventSource !== 'function') {
+    setAdminLiveStatus('polling');
+    return;
+  }
+
+  const source = new EventSource('/api/admin/events', { withCredentials: true });
+  live.source = source;
+  source.onopen = () => {
+    if (live.source !== source) return;
+    const reconnected = live.openedOnce;
+    live.openedOnce = true;
+    setAdminLiveStatus(document.hidden ? 'paused' : 'live');
+    if (reconnected && !document.hidden) scheduleAdminLiveRefresh(100);
+  };
+  source.onmessage = (event) => {
+    if (live.source !== source) return;
+    let payload = null;
+    try { payload = JSON.parse(event.data || '{}'); } catch { /* ignore malformed event */ }
+    if (payload?.type === 'ready') {
+      setAdminLiveStatus(document.hidden ? 'paused' : 'live');
+      return;
+    }
+    if (payload?.type !== 'changed') return;
+    if (document.hidden) {
+      live.pending = true;
+      setAdminLiveStatus('paused');
+      return;
+    }
+    setAdminLiveStatus('live');
+    scheduleAdminLiveRefresh(260);
+  };
+  source.onerror = () => {
+    if (live.source !== source) return;
+    if (document.hidden) {
+      setAdminLiveStatus('paused');
+      return;
+    }
+    setAdminLiveStatus(navigator.onLine === false ? 'offline' : 'reconnecting');
+    checkAdminLiveAuth();
+  };
+}
+
+function stopAdminLive() {
+  const live = appState.live;
+  clearAdminLiveRefreshTimer();
+  if (live.fallbackTimer) {
+    clearInterval(live.fallbackTimer);
+    live.fallbackTimer = null;
+  }
+  if (live.authCheckTimer) {
+    clearTimeout(live.authCheckTimer);
+    live.authCheckTimer = null;
+  }
+  if (live.source) {
+    live.source.close();
+    live.source = null;
+  }
+  live.pending = false;
+  live.inFlight = false;
+  live.openedOnce = false;
+  setAdminLiveStatus('idle');
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!adminLiveVisible()) return;
+  if (document.hidden) {
+    appState.live.pending = true;
+    setAdminLiveStatus('paused');
+    return;
+  }
+  const readyState = appState.live.source?.readyState;
+  if (!appState.live.source || readyState === 2) startAdminLive();
+  else if (readyState === 1) setAdminLiveStatus('live');
+  else setAdminLiveStatus(appState.live.status === 'polling' ? 'polling' : 'reconnecting');
+  scheduleAdminLiveRefresh(50);
+});
+
+window.addEventListener('online', () => {
+  if (!adminLiveVisible()) return;
+  if (document.hidden) {
+    setAdminLiveStatus('paused');
+  } else {
+    const readyState = appState.live.source?.readyState;
+    if (!appState.live.source || readyState === 2) startAdminLive();
+    else if (readyState === 1) setAdminLiveStatus('live');
+    else setAdminLiveStatus(appState.live.status === 'polling' ? 'polling' : 'reconnecting');
+  }
+  scheduleAdminLiveRefresh(50);
+});
+window.addEventListener('offline', () => {
+  if (adminLiveVisible()) setAdminLiveStatus('offline');
+});
+window.addEventListener('beforeunload', () => stopAdminLive());
+
+for (const formId of ['settings-form', 'tg-form']) {
+  const form = $(formId);
+  if (!form) continue;
+  const markDirty = (event) => {
+    if (event.target?.type === 'file') return;
+    markAdminFormDirty(formId);
+  };
+  form.addEventListener('input', markDirty);
+  form.addEventListener('change', markDirty);
+}
 
 async function loadPlansCache() {
   const res = await api('/api/admin/plans');
@@ -1910,6 +2186,7 @@ $('tg-form').addEventListener('submit', async (e) => {
         }
       })
     });
+    markAdminFormClean('tg-form');
     toast('Telegram 通知配置已保存', 'ok');
     loadSettings();
   } catch (err) {
@@ -1944,6 +2221,7 @@ $('btn-clear-tg-token')?.addEventListener('click', async () => {
       method: 'PUT',
       body: JSON.stringify({ clearTgBotToken: true })
     });
+    markAdminFormClean('tg-form');
     toast('已清空 Telegram Bot Token', 'ok');
     loadSettings();
   } catch (err) {
@@ -1993,6 +2271,7 @@ $('settings-form').addEventListener('submit', async (e) => {
         allowLoopbackUpstream: Boolean($('set-allow-loopback')?.checked)
       })
     });
+    markAdminFormClean('settings-form');
     toast('环境配置已保存并生效', 'ok');
     loadSettings();
   } catch (err) {
@@ -2007,6 +2286,7 @@ $('btn-clear-upstream-key')?.addEventListener('click', async () => {
       method: 'PUT',
       body: JSON.stringify({ clearUpstreamApiKey: true })
     });
+    markAdminFormClean('settings-form');
     toast('已清空 Gemini 上游 API Key', 'ok');
     loadSettings();
   } catch (err) {
@@ -2021,6 +2301,7 @@ $('btn-clear-gpt-key')?.addEventListener('click', async () => {
       method: 'PUT',
       body: JSON.stringify({ clearGptCardKey: true })
     });
+    markAdminFormClean('settings-form');
     toast('已清空 GPT 上游卡密', 'ok');
     loadSettings();
   } catch (err) {

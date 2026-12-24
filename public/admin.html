@@ -6,7 +6,7 @@
   <title>管理后台 · 个人订阅开通系统</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/tokens.css?v=1.4.0">
-  <link rel="stylesheet" href="/assets/admin.css?v=1.4.0">
+  <link rel="stylesheet" href="/assets/admin.css?v=1.4.2">
 </head>
 <body>
   <!-- 登录 / 2FA 界面 -->
@@ -121,6 +121,10 @@
       </a>
       <div class="lb-mobile-actions">
         <a class="lb-pill-btn" href="/gemini">直用台</a>
+        <span class="pill admin-live-pill is-connecting" data-admin-live-status title="后台数据实时同步状态" aria-label="后台数据连接中" aria-live="polite">
+          <span class="admin-live-dot" aria-hidden="true"></span>
+          <span class="admin-live-label">连接中</span>
+        </span>
         <button class="lb-icon-btn" id="mobile-admin-theme-toggle" data-admin-theme-toggle type="button" title="切换自动/浅色/深色主题" aria-label="切换明暗主题"></button>
         <button class="lb-icon-btn" data-drawer-toggle type="button" aria-label="打开导航菜单" aria-expanded="false">
           <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
@@ -220,6 +224,10 @@
     <!-- Floating Top-Right Utility Capsule (LeiBox Iconic Pill) -->
     <div class="lb-floating-bar" aria-label="快捷工具栏">
       <span class="pill pill-muted mono" id="portal-version-pill">v1.2.4</span>
+      <span class="pill admin-live-pill is-connecting" data-admin-live-status title="后台数据实时同步状态" aria-label="后台数据连接中" aria-live="polite">
+        <span class="admin-live-dot" aria-hidden="true"></span>
+        <span class="admin-live-label">连接中</span>
+      </span>
       <a class="lb-pill-btn" href="/gemini">直接开通工作台</a>
       <span class="lb-bar-sep" aria-hidden="true"></span>
       <button class="lb-pill-btn" id="admin-theme-toggle" data-admin-theme-toggle type="button" title="切换自动/浅色/深色主题">自动</button>
@@ -725,6 +733,6 @@
 
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/assets/leibox-ui.js?v=1.4.0"></script>
-  <script src="/assets/admin.js?v=1.5.0"></script>
+  <script src="/assets/admin.js?v=1.6.0"></script>
 </body>
 </html>

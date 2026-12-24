@@ -74,6 +74,74 @@ export function mountAdminRoutes({
     message: 'CDK 功能已禁用（当前为个人直用模式）'
   });
 
+  // ---------- Realtime Admin Change Stream (SSE) ----------
+  const liveClients = new Set();
+  let pendingChange = null;
+  let changeFlushTimer = null;
+
+  const flushLiveChanges = () => {
+    changeFlushTimer = null;
+    if (!pendingChange) return;
+    const payload = `data: ${JSON.stringify({ type: 'changed', ...pendingChange })}\n\n`;
+    pendingChange = null;
+    for (const client of [...liveClients]) {
+      if (client.res.writableEnded || client.res.destroyed) {
+        liveClients.delete(client);
+        continue;
+      }
+      try {
+        client.res.write(payload);
+      } catch {
+        liveClients.delete(client);
+      }
+    }
+  };
+
+  const queueLiveChange = (event) => {
+    pendingChange = event || { seq: Date.now(), at: new Date().toISOString() };
+    if (changeFlushTimer) return;
+    changeFlushTimer = setTimeout(flushLiveChanges, 120);
+    changeFlushTimer.unref?.();
+  };
+
+  const unsubscribeLiveChanges = typeof db.subscribeChanges === 'function'
+    ? db.subscribeChanges(queueLiveChange)
+    : () => {};
+  app.locals.unsubscribeAdminLiveChanges = unsubscribeLiveChanges;
+
+  app.get('/api/admin/events', requireAdmin, (req, res) => {
+    res.status(200);
+    res.set({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.flushHeaders?.();
+    res.write(`retry: 3000\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'ready', at: new Date().toISOString() })}\n\n`);
+
+    const client = { res, sessionId: req.sessionId || '' };
+    liveClients.add(client);
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(': heartbeat\n\n');
+      } catch { /* close handler removes the client */ }
+    }, 15_000);
+    heartbeat.unref?.();
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(heartbeat);
+      liveClients.delete(client);
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
+
   // ---------- First-Time Frontend Setup ----------
   app.get('/api/admin/setup/status', (_req, res) => {
     return res.json({ ok: true, initialized: db.isInitialized() });

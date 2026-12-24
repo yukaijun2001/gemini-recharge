@@ -499,6 +499,8 @@ export class PortalDb {
     this.masterKey = resolveMasterKey(this.dataDir);
     this.bootstrapAdminInfo = null;
     this._saveSeq = 0;
+    this._changeSeq = 0;
+    this._changeListeners = new Set();
     this.state = this._load();
     this._ensureBootstrap();
   }
@@ -530,6 +532,28 @@ export class PortalDb {
     const tmp = `${this.dbFile}.${process.pid}.${Date.now()}.${this._saveSeq}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.dbFile);
+    this._emitChange();
+  }
+
+  subscribeChanges(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._changeListeners.add(listener);
+    return () => this._changeListeners.delete(listener);
+  }
+
+  _emitChange() {
+    this._changeSeq = (this._changeSeq || 0) + 1;
+    const event = {
+      seq: this._changeSeq,
+      at: new Date().toISOString()
+    };
+    for (const listener of this._changeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // A broken subscriber must never prevent database persistence.
+      }
+    }
   }
 
   _ensureBootstrap() {

@@ -7,6 +7,7 @@ import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-ser
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 import { createPortalApp } from '../src/server.js';
 import { parseBatchCards } from '../src/utils/card.js';
+import { COOKIE_NAME } from '../src/utils/admin-auth.js';
 
 function createDb() {
   return {
@@ -895,6 +896,133 @@ test('logged-in members can operate their own 3DS order but cannot operate anoth
     await new Promise((resolve) => server.close(resolve));
     if (originalAdminPass === undefined) delete process.env.ADMIN_PASS;
     else process.env.ADMIN_PASS = originalAdminPass;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('database change subscriptions notify listeners and support unsubscribe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-db-change-events-'));
+  try {
+    const db = new PortalDb({ dataDir: dir });
+    const events = [];
+    const unsubscribe = db.subscribeChanges((event) => events.push(event));
+
+    db.updateSettings({ siteName: '实时同步测试' });
+    assert.equal(events.length, 1);
+    assert.ok(events[0].seq >= 1);
+    assert.ok(Number.isFinite(Date.parse(events[0].at)));
+
+    unsubscribe();
+    db.updateSettings({ siteName: '取消订阅后不再通知' });
+    assert.equal(events.length, 1);
+    assert.equal(db.getSanitizedSettings().siteName, '取消订阅后不再通知');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('admin event stream requires admin auth and publishes database changes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-admin-events-'));
+  const app = createPortalApp({ dataDir: dir });
+  const db = app.portal.db;
+  db.state.admin = {
+    username: 'admin',
+    totpEnabled: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  db.state.users = [{
+    id: 'usr_live_test',
+    name: 'Live Test Member',
+    enabled: true,
+    createdAt: new Date().toISOString()
+  }];
+  db.save();
+
+  const server = await new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const controller = new AbortController();
+  let reader = null;
+  try {
+    const anonymous = await fetch(`${base}/api/admin/events`);
+    assert.equal(anonymous.status, 401);
+    await anonymous.body?.cancel();
+
+    const session = db.createSession({ userId: 'admin', role: 'admin' });
+    const memberSession = db.createSession({ userId: 'usr_live_test', role: 'member' });
+    const memberResponse = await fetch(`${base}/api/admin/events`, {
+      headers: { Cookie: `${COOKIE_NAME}=${memberSession.token}` }
+    });
+    assert.equal(memberResponse.status, 403);
+    await memberResponse.body?.cancel();
+
+    // Let setup/session writes flush while there are no streaming clients, so the
+    // changed event asserted below can only come from updateSettings().
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    const response = await fetch(`${base}/api/admin/events`, {
+      headers: { Cookie: `${COOKIE_NAME}=${session.token}` },
+      signal: controller.signal
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') || '', /^text\/event-stream/);
+    assert.equal(response.headers.get('cache-control'), 'no-cache, no-transform');
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    async function nextDataEvent(timeoutMs = 3000) {
+      const deadline = Date.now() + timeoutMs;
+      while (true) {
+        const sep = buffer.indexOf('\n\n');
+        if (sep >= 0) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          const data = block
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim())
+            .join('\n');
+          if (data) return JSON.parse(data);
+          continue;
+        }
+
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Timed out waiting for SSE event');
+        let timer = null;
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Timed out waiting for SSE event')), remaining);
+        });
+        let chunk;
+        try {
+          chunk = await Promise.race([reader.read(), timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (chunk.done) throw new Error('SSE stream closed unexpectedly');
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    }
+
+    const ready = await nextDataEvent();
+    assert.equal(ready.type, 'ready');
+
+    db.updateSettings({ siteName: '实时推送测试' });
+    const changed = await nextDataEvent();
+    assert.equal(changed.type, 'changed');
+    assert.ok(changed.seq >= 1);
+    assert.ok(Number.isFinite(Date.parse(changed.at)));
+    assert.equal(db.getSanitizedSettings().siteName, '实时推送测试');
+  } finally {
+    controller.abort();
+    if (reader) await reader.cancel().catch(() => {});
+    app.locals.unsubscribeAdminLiveChanges?.();
+    const closed = new Promise((resolve) => server.close(resolve));
+    server.closeAllConnections?.();
+    await closed;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
