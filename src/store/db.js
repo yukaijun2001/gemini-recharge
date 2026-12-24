@@ -2063,20 +2063,23 @@ export class PortalDb {
     };
   }
 
-  finalizeCardUsage(cardId, { succeeded, declined = false, errorNote = '' }) {
+  finalizeCardUsage(cardId, { succeeded, consumed = false, declined = false, errorNote = '' }) {
     const card = this.state.cards.find((c) => c.id === cardId);
     if (!card) return;
     card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
-    if (succeeded) {
+    // consumed: 卡片已绑定到 Google 账号但订阅未最终成功。虽然订单失败，卡片仍不可再次分配。
+    const isConsumed = Boolean(succeeded || consumed);
+    const shouldDecline = Boolean(declined && this.state.settings.autoDeclineCardOnPaymentDeclined);
+    if (isConsumed) {
       card.usedCount = Number(card.usedCount || 0) + 1;
       card.maxUses = 1;
-      if (card.usedCount >= 1) {
-        card.status = 'disabled';
-        card.lastError = '';
-      }
-    } else if (declined && this.state.settings.autoDeclineCardOnPaymentDeclined) {
+    }
+    if (shouldDecline) {
       card.status = 'declined';
       card.lastError = errorNote || '上游反馈银行卡拒付/余额不足';
+    } else if (isConsumed && card.usedCount >= 1) {
+      card.status = 'disabled';
+      card.lastError = succeeded ? '' : (errorNote || '卡片已绑定但订阅未完成');
     }
     card.updatedAt = nowIso();
     this.save();

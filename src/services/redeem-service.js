@@ -122,7 +122,19 @@ function isPaymentDeclineError(upstreamOrder, errText = '') {
   return DECLINE_PATTERNS.some((re) => re.test(hay));
 }
 
-function classifyUpstreamOrder(upstreamOrder) {
+function upstreamOrderHasBoundCard(upstreamOrder) {
+  if (!upstreamOrder) return false;
+  const st = String(upstreamOrder.status || '').toUpperCase();
+  if (st === 'SUBSCRIPTION_PENDING') return true;
+  const explicit = upstreamOrder.cardBound
+    ?? upstreamOrder.worker?.result?.cardBound
+    ?? upstreamOrder.outcome?.cardBound;
+  if (explicit === true) return true;
+  const stage = String(upstreamOrder.worker?.stage || upstreamOrder.outcome?.stage || '').toUpperCase();
+  return stage === 'SUBSCRIBE' || stage.startsWith('SUBSCRIBE_') || stage === 'CARD_BOUND';
+}
+
+export function classifyUpstreamOrder(upstreamOrder) {
   if (!upstreamOrder) return { state: 'RUNNING', stage: 'POLLING', label: '等待上游同步状态' };
   const st = String(upstreamOrder.status || '').toUpperCase();
 
@@ -166,12 +178,19 @@ function classifyUpstreamOrder(upstreamOrder) {
       || subErr
       || '开通失败';
     const cleanDetail = sanitizeCustomerReason(rawDetail) || '开通失败';
+    const cardBound = upstreamOrderHasBoundCard(upstreamOrder);
+    const boundPending = st === 'SUBSCRIPTION_PENDING';
+    const reason = cardBound && !/^卡片已绑定/.test(cleanDetail)
+      ? `卡片已绑定但订阅未完成：${cleanDetail}`
+      : cleanDetail;
     return {
       state: 'FAILED',
       stage: 'FAILED',
       label: upstreamOrder.display?.label || '开通失败',
       errorCode: upstreamOrder.outcome?.code || outcomeTag || subErr || 'ORDER_FAILED',
-      errorMessage: cleanDetail,
+      errorMessage: reason,
+      cardBound,
+      retryable: boundPending,
       lockedRegion
     };
   }
@@ -1519,10 +1538,12 @@ export class RedeemService {
     }
 
     const declined = isPaymentDeclineError(upstreamOrder, classified.errorMessage);
+    const cardBound = Boolean(classified.cardBound) || upstreamOrderHasBoundCard(upstreamOrder);
     if (order.cardId) {
       this.db.finalizeCardUsage(order.cardId, {
         succeeded: false,
-        declined,
+        consumed: cardBound,
+        declined: cardBound ? false : declined,
         errorNote: classified.errorMessage || classified.errorCode
       });
     }

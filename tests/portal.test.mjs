@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RedeemService } from '../src/services/redeem-service.js';
+import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
+import { PortalDb } from '../src/store/db.js';
 
 function createDb() {
   return {
@@ -169,4 +170,63 @@ test('submission handles an upstream session that died while polling', async () 
   assert.equal(result.ok, false);
   assert.equal(result.error, 'SLOT_EXPIRED');
   assert.equal(stored.submitting, false);
+});
+
+test('bound-card subscription failures keep the card consumed and explain the state', () => {
+  const classified = classifyUpstreamOrder({
+    status: 'SUBSCRIPTION_PENDING',
+    worker: {
+      result: {
+        subscribeError: 'PLAN_NOT_FOUND_ON_PAGE',
+        subscribeDetail: '当前账号页面未找到目标订阅套餐（可能已开通该套餐、不符合套餐年付条件或当前地区不支持）'
+      }
+    },
+    outcome: { code: 'PLAN_NOT_FOUND_ON_PAGE' }
+  });
+  assert.equal(classified.state, 'FAILED');
+  assert.equal(classified.cardBound, true);
+  assert.equal(classified.retryable, true);
+  assert.match(classified.errorMessage, /^卡片已绑定但订阅未完成：/);
+
+  const postBindFailed = classifyUpstreamOrder({
+    status: 'FAILED',
+    worker: { stage: 'SUBSCRIBE', result: { detail: '目标套餐不存在' } }
+  });
+  assert.equal(postBindFailed.cardBound, true);
+  assert.match(postBindFailed.errorMessage, /^卡片已绑定但订阅未完成：/);
+
+  const preBindFailed = classifyUpstreamOrder({
+    status: 'FAILED',
+    worker: { stage: 'LOGIN', error: '登录失败' }
+  });
+  assert.equal(preBindFailed.cardBound, false);
+  assert.equal(preBindFailed.errorMessage, '登录失败');
+});
+
+test('finalizeCardUsage never returns an already-bound, single-use card to the pool', () => {
+  const db = {
+    state: {
+      settings: { autoDeclineCardOnPaymentDeclined: true },
+      cards: [{
+        id: 'card_bound',
+        status: 'active',
+        inUseCount: 1,
+        usedCount: 0,
+        maxUses: 1,
+        lastError: ''
+      }]
+    },
+    save() {}
+  };
+  PortalDb.prototype.finalizeCardUsage.call(db, 'card_bound', {
+    succeeded: false,
+    consumed: true,
+    declined: false,
+    errorNote: '卡片已绑定但订阅未完成'
+  });
+  const card = db.state.cards[0];
+  assert.equal(card.inUseCount, 0);
+  assert.equal(card.usedCount, 1);
+  assert.equal(card.status, 'disabled');
+  assert.equal(card.lastError, '卡片已绑定但订阅未完成');
 });
