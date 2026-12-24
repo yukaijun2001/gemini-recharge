@@ -49,7 +49,7 @@
 - 鉴权：`Authorization: Bearer gp_live_xxx`（在主站个人中心「API 对接」生成）
 - 流程：`POST /api/v1/sessions/slot` → 扩展一键授权或手动推送 Cookie → `POST /api/v1/orders`（传入 `plan`, `region`, `regionLockPolicy: "confirm"`, `sessionId`, `sessionToken`, `proxy`, `card`）→ 轮询 `GET /api/v1/orders/:id`；若遇账号支付锁区（`AWAITING_REGION_CONFIRM`），自动卡单通知管理员并通过 `GET/POST /api/v1/orders/:id/region-confirm` 审批放行或取消；若遇发卡行 3DS（`AWAITING_3DS`），管理后台自动代理调用 `GET /api/v1/orders/:id/3ds`、`GET /api/v1/orders/:id/3ds/screenshot?format=base64` 与 `POST /api/v1/orders/:id/3ds/action` 完成人工验证。
 
-## 低风控节奏与失败冷却（后台可配置）
+## 低风控节奏（后台可配置）
 
 为降低 Google 充值过程中触发风控与拒付的概率，所有开通单在提交上游建单前统一经过「安全节奏队列」。以下配置均在后台「环境与 2FA → 调度、风控与会话策略」中修改，保存后热生效，无需改代码或重启容器：
 
@@ -57,13 +57,9 @@
 |---|---|---|
 | 订单同时执行数 `orderMaxConcurrent` | 1 | 全局同时向上游建单的订单数上限（1–4，越大越快也越容易触发风控） |
 | 订单排队随机间隔 `orderQueueGapMinSec` / `orderQueueGapMaxSec` | 8 / 20 秒 | 相邻两次建单之间随机等待的秒数区间（0 表示不等待） |
-| 同账号失败冷却 `accountFailureCooldownSec` | 600 秒 | 同一 Google / ChatGPT 账号订单失败或取消后，冷却期内拒绝再次提交（返回 `ACCOUNT_COOLDOWN` 与剩余秒数） |
-| 卡片失败后冷却 `cardFailureCooldownSec` | 600 秒 | 失败卡片进入冷却期，冷却期内不会被重新分配；后台「重置并启用」或手动设为可用会立即清除冷却 |
 
 - **统一队列**：插件授权、云端免插件直登、ChatGPT Session 三种下单入口共享同一个全局队列，按 FIFO 放行并同时受并发上限与随机间隔约束；排队期间授权会话过期会直接提示重新授权，且不会占用卡片。
-- **失败冷却**：订单进入 `FAILED` / `CANCELLED` 后按邮箱计算冷却剩余时间；卡片失败（含未扣款释放）也会进入冷却，避免同一账号或同一张问题卡被连续重试。
-- **配置为 0 可关闭**对应保护；冷却期间前端会直接提示还需等待多久。
-- 门户侧控制的是建单排队、并发与失败冷却；上游 Worker 内部的页面点击 / 输入节奏属于上游服务能力，需在上游侧调整。
+- 门户侧控制的是建单排队与并发；上游 Worker 内部的页面点击 / 输入节奏属于上游服务能力，需在上游侧调整。
 
 ## Docker 快速部署
 

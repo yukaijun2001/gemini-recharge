@@ -13,9 +13,7 @@ const DEFAULT_MAX_EMAIL_FAILURES = 5;
 const ORDER_PACING_DEFAULTS = Object.freeze({
   orderMaxConcurrent: 1,
   orderQueueGapMinSec: 8,
-  orderQueueGapMaxSec: 20,
-  accountFailureCooldownSec: 600,
-  cardFailureCooldownSec: 600
+  orderQueueGapMaxSec: 20
 });
 // 上游会话位（session slot）有效期 30 分钟，过期后需要重新申请并重新推送账号
 const SLOT_TTL_MS = 30 * 60 * 1000;
@@ -409,36 +407,7 @@ export class RedeemService {
     return {
       orderMaxConcurrent: clampInteger(s.orderMaxConcurrent, 1, 4, ORDER_PACING_DEFAULTS.orderMaxConcurrent),
       orderQueueGapMinSec,
-      orderQueueGapMaxSec,
-      accountFailureCooldownSec: clampInteger(s.accountFailureCooldownSec, 0, 86400, ORDER_PACING_DEFAULTS.accountFailureCooldownSec),
-      cardFailureCooldownSec: clampInteger(s.cardFailureCooldownSec, 0, 86400, ORDER_PACING_DEFAULTS.cardFailureCooldownSec)
-    };
-  }
-
-  _accountCooldownRemaining(email, cooldownSec) {
-    const target = String(email || '').trim().toLowerCase();
-    const cooldown = Number(cooldownSec) || 0;
-    if (!target || cooldown <= 0) return 0;
-    let latest = 0;
-    for (const order of this.db.state.orders || []) {
-      if (!['FAILED', 'CANCELLED'].includes(order.status)) continue;
-      if (String(order.email || '').trim().toLowerCase() !== target) continue;
-      const ts = new Date(order.finishedAt || order.updatedAt || 0).getTime();
-      if (Number.isFinite(ts) && ts > latest) latest = ts;
-    }
-    if (!latest) return 0;
-    return Math.max(0, Math.ceil((latest + cooldown * 1000 - Date.now()) / 1000));
-  }
-
-  _accountCooldownResponse(retryAfterSec) {
-    const waitText = retryAfterSec >= 60
-      ? `${Math.ceil(retryAfterSec / 60)} 分钟`
-      : `${retryAfterSec} 秒`;
-    return {
-      ok: false,
-      error: 'ACCOUNT_COOLDOWN',
-      message: `该账号刚发生过失败，为降低风控正在冷却中，请 ${waitText}后再试`,
-      retryAfterSec
+      orderQueueGapMaxSec
     };
   }
 
@@ -490,11 +459,9 @@ export class RedeemService {
     }
   }
 
-  // 同账号失败冷却 → 全局建单队列 → 执行回调（回调返回前持有并发许可）。
-  async _withOrderPacing(email, fn) {
+  // 全局建单队列 → 执行回调（回调返回前持有并发许可）。
+  async _withOrderPacing(fn) {
     const pacing = this._getOrderPacing();
-    const accountCooldown = this._accountCooldownRemaining(email, pacing.accountFailureCooldownSec);
-    if (accountCooldown > 0) return this._accountCooldownResponse(accountCooldown);
     const release = await this._acquireOrderExecutionPermit(pacing);
     try {
       return await fn(pacing);
@@ -618,10 +585,7 @@ export class RedeemService {
     return { id: 'admin', role: 'admin', username: name, displayName: name, cardGroupTag: '' };
   }
 
-  _cardPoolEmptyMessage(actor, { coolingDown = 0 } = {}) {
-    if (Number(coolingDown) > 0) {
-      return `当前地区有 ${Number(coolingDown)} 张支付卡处于失败冷却期（防拒付保护），请稍后重试${actor?.role === 'admin' ? '，或前往后台「环境与 2FA」调整卡片失败冷却时间' : ''}`;
-    }
+  _cardPoolEmptyMessage(actor) {
     if (actor?.role === 'admin') {
       return '当前地区暂无可用支付卡库存，请先前往后台「卡池管理」补充卡片后重试';
     }
@@ -952,13 +916,8 @@ export class RedeemService {
         return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
       }
 
-      // 安全节奏：同账号失败冷却 → 全局低并发队列 → 随机等待 → 原子配额/取卡校验
+      // 安全节奏：全局低并发队列 → 随机等待 → 原子配额/取卡校验
       const pacing = this._getOrderPacing();
-      const accountCooldown = this._accountCooldownRemaining(slot.email, pacing.accountFailureCooldownSec);
-      if (accountCooldown > 0) {
-        slot.submitting = false;
-        return this._accountCooldownResponse(accountCooldown);
-      }
       releaseOrderPermit = await this._acquireOrderExecutionPermit(pacing);
       if (slot.expiresAt <= Date.now()) {
         this.slots.delete(slotId);
@@ -990,7 +949,7 @@ export class RedeemService {
           return {
             ok: false,
             error: 'CARD_POOL_EMPTY',
-            message: this._cardPoolEmptyMessage(actor, acquired)
+            message: this._cardPoolEmptyMessage(actor)
           };
         }
       }
@@ -1174,7 +1133,7 @@ export class RedeemService {
       return { ok: false, error: 'COUNTRY_UNAVAILABLE', message: `所选国家地区 (${resolvedCode}) 未启用` };
     }
 
-    return this._withOrderPacing('', async () => {
+    return this._withOrderPacing(async () => {
       const quotaCheck = this.db.checkMemberQuota(actor.id);
       if (!quotaCheck.ok) {
         return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
@@ -1195,7 +1154,7 @@ export class RedeemService {
           return {
             ok: false,
             error: 'CARD_POOL_EMPTY',
-            message: this._cardPoolEmptyMessage(actor, acquired)
+            message: this._cardPoolEmptyMessage(actor)
           };
         }
       }
@@ -1395,7 +1354,7 @@ export class RedeemService {
     const effectiveCountryName = country ? `${country.flag || ''} ${country.name}`.trim() : resolvedCode;
     const currency = String(plan.defaultCurrency || country?.currency || 'PHP').trim().toUpperCase();
 
-    return this._withOrderPacing(email, async () => {
+    return this._withOrderPacing(async () => {
       const quotaCheck = this.db.checkMemberQuota(actor.id);
       if (!quotaCheck.ok) {
         return { ok: false, error: quotaCheck.error, message: quotaCheck.message };
@@ -1414,7 +1373,7 @@ export class RedeemService {
         return {
           ok: false,
           error: 'CARD_POOL_EMPTY',
-          message: this._cardPoolEmptyMessage(actor, acquired)
+          message: this._cardPoolEmptyMessage(actor)
         };
       }
 

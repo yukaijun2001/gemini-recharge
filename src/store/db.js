@@ -401,7 +401,6 @@ export function recoverUnchargedPlanFailureCards(state, ts = nowIso()) {
     card.inUseCount = 0;
     card.status = 'active';
     card.lastError = '';
-    card.lastFailedAt = order.finishedAt || order.updatedAt || ts;
     card.updatedAt = ts;
     recovered += 1;
   }
@@ -450,8 +449,6 @@ function defaultState() {
       orderMaxConcurrent: 1,
       orderQueueGapMinSec: 8,
       orderQueueGapMaxSec: 20,
-      accountFailureCooldownSec: 600,
-      cardFailureCooldownSec: 600,
       adminSessionTtlHours: 12,
       maxEmailFailures: 5,
       maxCdkAutoRefunds: 3,
@@ -786,8 +783,6 @@ export class PortalDb {
       orderMaxConcurrent: clampInt(s.orderMaxConcurrent, 1, 4, 1),
       orderQueueGapMinSec,
       orderQueueGapMaxSec,
-      accountFailureCooldownSec: clampInt(s.accountFailureCooldownSec, 0, 86400, 600),
-      cardFailureCooldownSec: clampInt(s.cardFailureCooldownSec, 0, 86400, 600),
       adminSessionTtlHours: Math.round(resolveAdminSessionTtlMs(s.adminSessionTtlHours) / (60 * 60 * 1000)),
       maxEmailFailures: Math.min(100, Math.max(2, Number(s.maxEmailFailures ?? 5) || 5)),
       maxCdkAutoRefunds: Math.min(50, Math.max(1, Number(s.maxCdkAutoRefunds ?? 3) || 3)),
@@ -1121,12 +1116,6 @@ export class PortalDb {
     if (patch.orderQueueGapMaxSec !== undefined) {
       s.orderQueueGapMaxSec = clampInt(patch.orderQueueGapMaxSec, 0, 180, 20);
       if (s.orderQueueGapMaxSec < Number(s.orderQueueGapMinSec ?? 8)) s.orderQueueGapMinSec = s.orderQueueGapMaxSec;
-    }
-    if (patch.accountFailureCooldownSec !== undefined) {
-      s.accountFailureCooldownSec = clampInt(patch.accountFailureCooldownSec, 0, 86400, 600);
-    }
-    if (patch.cardFailureCooldownSec !== undefined) {
-      s.cardFailureCooldownSec = clampInt(patch.cardFailureCooldownSec, 0, 86400, 600);
     }
     if (patch.adminSessionTtlHours !== undefined) {
       const hours = Number(patch.adminSessionTtlHours);
@@ -2018,7 +2007,6 @@ export class PortalDb {
       card.usedCount = 0;
       card.inUseCount = 0;
       card.lastError = '';
-      card.lastFailedAt = null;
       if (card.status === 'disabled' || card.status === 'exhausted' || card.status === 'declined') {
         card.status = 'active';
       }
@@ -2034,7 +2022,6 @@ export class PortalDb {
       card.status = normalizedStatus;
       if (normalizedStatus === 'active') {
         card.lastError = '';
-        card.lastFailedAt = null;
       }
     }
     card.updatedAt = nowIso();
@@ -2060,7 +2047,6 @@ export class PortalDb {
     const ownerGroup = String(ownerGroupTag || '').trim();
     const exclusiveGroups = ownerGroup ? null : this.getExclusiveCardGroupTags();
 
-    let coolingDown = 0;
     const eligible = this.state.cards.filter((c) => {
       if (c.status !== 'active') return false;
       const usedTotal = Number(c.usedCount || 0) + Number(c.inUseCount || 0);
@@ -2077,19 +2063,11 @@ export class PortalDb {
         const elapsed = (now - new Date(c.lastUsedAt).getTime()) / 1000;
         if (elapsed < c.cooldownSec) return false;
       }
-      const failureCooldownSec = Math.max(0, Number(this.state.settings.cardFailureCooldownSec ?? 0) || 0);
-      if (failureCooldownSec > 0 && c.lastFailedAt) {
-        const failedElapsed = (now - new Date(c.lastFailedAt).getTime()) / 1000;
-        if (failedElapsed < failureCooldownSec) {
-          coolingDown += 1;
-          return false;
-        }
-      }
       return true;
     });
 
     if (!eligible.length) {
-      return { error: 'NO_AVAILABLE_CARD', coolingDown };
+      return { error: 'NO_AVAILABLE_CARD' };
     }
 
     // 优先匹配指定国家的专属卡，其次匹配 ANY 通用卡
@@ -2146,8 +2124,6 @@ export class PortalDb {
     if (!card) return;
     const finishedAt = nowIso();
     card.inUseCount = Math.max(0, Number(card.inUseCount || 1) - 1);
-    if (succeeded) card.lastFailedAt = null;
-    else card.lastFailedAt = finishedAt;
     // consumed: 已发起或完成真实扣款，即使订阅最终失败也不能再次分配。
     const isConsumed = Boolean(succeeded || consumed);
     const shouldDecline = Boolean(declined && this.state.settings.autoDeclineCardOnPaymentDeclined);

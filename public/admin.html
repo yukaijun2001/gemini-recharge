@@ -538,14 +538,8 @@
                 <input id="set-queue-gap-max" class="input mono" type="number" min="0" max="180" step="1">
               </div>
             </label>
-            <label>同账号失败后冷却（秒，0 关闭）
-              <input id="set-account-cooldown" class="input mono" type="number" min="0" max="86400" step="1">
-            </label>
-            <label>卡片失败后冷却（秒，0 关闭）
-              <input id="set-card-cooldown" class="input mono" type="number" min="0" max="86400" step="1">
-            </label>
             <div class="span-2 muted" style="font-size:12.5px;">
-              低风控节奏：所有开通单按「同时执行数」排队提交，相邻建单间隔在上述随机秒数范围内取值；同账号 / 卡片失败后进入冷却期，冷却内不会再次提交。页面级操作节奏由上游 Worker 控制。
+              低风控节奏：所有开通单按「同时执行数」排队提交，相邻建单间隔在上述随机秒数范围内取值。页面级操作节奏由上游 Worker 控制。
             </div>
             <label>卡池低余量告警阈值（剩余次数 ≤）
               <input id="set-low-card" class="input mono" type="number" min="0">
