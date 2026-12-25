@@ -1603,10 +1603,10 @@ $('btn-open-card-modal').addEventListener('click', () => {
       <label>可用次数（一卡一用）<input name="maxUses" class="input" type="number" min="1" max="1" value="1" readonly></label>
       <label>单卡冷却时间(秒)<input name="cooldownSec" class="input" type="number" min="0" value="0"></label>
       <label>持卡人姓名（留空自动生成）<input name="holder" class="input" placeholder="LI BAI"></label>
-      <label>邮编（留空按地区自动生成）<input name="postal" class="input"></label>
-      <label class="span-2">账单街道地址（可选，留空自动按目标国家生成配套地址）<input name="address1" class="input"></label>
-      <label>城市（可选）<input name="city" class="input"></label>
-      <label>州/省（可选）<input name="region" class="input"></label>
+      <label>邮编（留空按地区自动生成）<input name="postal" class="input" placeholder="美国地区默认 19904 / 19901"></label>
+      <label class="span-2">账单街道地址（可选，留空时美国地区使用特拉华免税地址）<input name="address1" class="input" placeholder="例如 696 South West Street, Dover, DE 19904"></label>
+      <label>城市（可选）<input name="city" class="input" placeholder="美国地区默认 Dover"></label>
+      <label>州/省（可选）<input name="region" class="input" placeholder="美国地区默认 DE"></label>
       <label class="span-2">备注<input name="note" class="input"></label>
       <div class="span-2"><button class="btn btn-primary full" type="submit">加密入库</button></div>
     </form>

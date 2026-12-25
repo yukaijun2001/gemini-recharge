@@ -8,6 +8,10 @@ import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 import { createPortalApp } from '../src/server.js';
 import { parseBatchCards } from '../src/utils/card.js';
 import { COOKIE_NAME } from '../src/utils/admin-auth.js';
+import {
+  US_TAX_FREE_BILLING_ADDRESSES,
+  generateBillingAddress
+} from '../src/utils/address.js';
 
 function createDb() {
   return {
@@ -618,6 +622,50 @@ test('bulk card deletion removes selected unique IDs and reports missing IDs', (
     });
     assert.deepEqual(db.listCards().map((card) => card.id), [third.card.id]);
     assert.equal(db.getCardStats().total, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('US card acquisition fills blank billing details with a Delaware tax-free address', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-us-tax-free-address-'));
+  try {
+    assert.deepEqual(US_TAX_FREE_BILLING_ADDRESSES, [
+      { address1: '696 South West Street', city: 'Dover', region: 'DE', postal: '19904' },
+      { address1: '824 Maryland Avenue', city: 'Dover', region: 'DE', postal: '19901' }
+    ]);
+
+    const generated = generateBillingAddress('us');
+    assert.equal(generated.country, 'US');
+    assert.equal(generated.city, 'Dover');
+    assert.equal(generated.region, 'DE');
+    assert.match(generated.phone, /^\+1-302-\d{3}-\d{4}$/);
+    assert.ok(US_TAX_FREE_BILLING_ADDRESSES.some((item) => (
+      item.address1 === generated.address1
+      && item.city === generated.city
+      && item.region === generated.region
+      && item.postal === generated.postal
+    )));
+
+    const db = new PortalDb({ dataDir: dir });
+    const added = db.addCard({
+      number: '4111111111111111',
+      exp: '12/34',
+      cvv: '123',
+      country: 'US'
+    });
+    assert.ok(added.card, JSON.stringify(added));
+
+    const acquired = db.acquireCardForOrder({ countryCode: 'US' });
+    assert.ok(acquired.payload, JSON.stringify(acquired));
+    assert.equal(acquired.payload.country, 'US');
+    assert.equal(acquired.payload.city, 'Dover');
+    assert.equal(acquired.payload.region, 'DE');
+    assert.match(acquired.payload.phone, /^\+1-302-\d{3}-\d{4}$/);
+    assert.ok(US_TAX_FREE_BILLING_ADDRESSES.some((item) => (
+      item.address1 === acquired.payload.address1
+      && item.postal === acquired.payload.postal
+    )));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -17,6 +17,12 @@ export const DEFAULT_COUNTRIES = [
 const FIRST_NAMES = ['ALEX', 'JAMES', 'KENJI', 'DAVID', 'MICHAEL', 'DANIEL', 'LIN', 'WEI', 'HANA', 'SOPHIA', 'CHRIS', 'ERIC'];
 const LAST_NAMES = ['TANAKA', 'SMITH', 'JOHNSON', 'SATO', 'CHEN', 'WANG', 'MILLER', 'TAYLOR', 'WATANABE', 'BROWN', 'LEE', 'WILSON'];
 
+// 美国订单默认使用特拉华州 Dover 的免税账单地址；地址与邮编必须成对使用。
+export const US_TAX_FREE_BILLING_ADDRESSES = [
+  { address1: '696 South West Street', city: 'Dover', region: 'DE', postal: '19904' },
+  { address1: '824 Maryland Avenue', city: 'Dover', region: 'DE', postal: '19901' }
+];
+
 const POOLS = {
   JP: {
     regions: [
@@ -36,30 +42,20 @@ const POOLS = {
     })
   },
   US: {
-    // 全部使用美国 5 大免消费税州（OR / DE / MT / NH / AK 安克雷奇），避免结算叠加 8–10% 州税
-    regions: [
-      ['OR', '97205', 'Portland'],
-      ['OR', '97209', 'Portland'],
-      ['OR', '97301', 'Salem'],
-      ['OR', '97401', 'Eugene'],
-      ['DE', '19801', 'Wilmington'],
-      ['DE', '19711', 'Newark'],
-      ['DE', '19901', 'Dover'],
-      ['MT', '59101', 'Billings'],
-      ['MT', '59715', 'Bozeman'],
-      ['NH', '03101', 'Manchester'],
-      ['NH', '03060', 'Nashua'],
-      ['AK', '99501', 'Anchorage']
-    ],
-    build: (region, postal, city) => {
-      const areaCodes = { OR: '503', DE: '302', MT: '406', NH: '603', AK: '907' };
-      const area = areaCodes[region] || '503';
+    // 美国地区固定使用特拉华州 Dover 的免税地址，且街道、城市、州与邮编保持配套。
+    regions: US_TAX_FREE_BILLING_ADDRESSES.map((item) => [
+      item.region,
+      item.postal,
+      item.city,
+      item.address1
+    ]),
+    build: (region, postal, city, address1) => {
       return {
-        address1: `${rand(100, 8999)} ${pick(['Main', 'Oak', 'Pine', 'Maple', 'Cedar', 'Couch'])} ${pick(['St', 'Ave', 'Blvd', 'Dr'])}`,
+        address1,
         city,
         region,
         postal,
-        phone: `+1-${area}-${rand(200, 999)}-${rand(1000, 9999)}`
+        phone: `+1-302-${rand(200, 999)}-${rand(1000, 9999)}`
       };
     }
   },
@@ -205,10 +201,10 @@ function pick(list) {
 export function generateBillingAddress(countryCode = 'JP') {
   const code = String(countryCode || 'JP').toUpperCase();
   const pool = POOLS[code] || POOLS.US;
-  const [region, postal, city] = pick(pool.regions);
+  const [region, postal, city, address1] = pick(pool.regions);
   return {
     country: code,
     holder: `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`,
-    ...pool.build(region, postal, city)
+    ...pool.build(region, postal, city, address1)
   };
 }
