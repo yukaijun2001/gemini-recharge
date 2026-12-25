@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const CARD_PAYMENT_INSPECTION_URL = 'https://pay.google.com/';
 
 const state = {
   scope: 'workspace',
@@ -13,6 +14,7 @@ const state = {
   busy: false,
   lastDoneToastAt: 0,
   surface: 'novnc',
+  inspectMode: '',
   hadThreeDs: false,
   threeDs: null,
   threeDsTimer: null,
@@ -252,10 +254,15 @@ function updateSurfaceUi() {
 
   const screenTitle = $('novnc-screen-title');
   if (screenTitle) screenTitle.textContent = is3ds ? '3DS 验证实时画面' : '远程验证画面';
+  const isPaymentInspection = state.inspectMode === 'card-payment' && !is3ds;
   const btnOpen = $('btn-novnc-open');
-  if (btnOpen) btnOpen.textContent = is3ds ? '点击验证（打开银行页）' : '点击验证（聚焦验证画面）';
+  if (btnOpen) btnOpen.textContent = is3ds
+    ? '点击验证（打开银行页）'
+    : (isPaymentInspection ? '聚焦远程浏览器' : '点击验证（聚焦验证画面）');
   const btnDone = $('btn-novnc-done');
-  if (btnDone) btnDone.textContent = is3ds ? '已完成验证 · 继续订阅' : '我已完成验证 · 继续执行';
+  if (btnDone) btnDone.textContent = is3ds
+    ? '已完成验证 · 继续订阅'
+    : (isPaymentInspection ? '检查完成 · 返回订单页' : '我已完成验证 · 继续执行');
   const toggle = $('btn-novnc-surface');
   if (toggle) {
     toggle.classList.toggle('hidden', !hadThreeDs);
@@ -265,7 +272,9 @@ function updateSurfaceUi() {
   if (safety) {
     safety.textContent = is3ds
       ? '画面由上游实时同步发卡行 3DS 验证页。你可以直接点击画面中的按钮/输入框，或在下方提交短信验证码；完成后点击「已完成验证 · 继续订阅」。如需独立浏览器，可点击工具栏的「切换到独立浏览器」。'
-      : '支持直接点击上方验证画面中的任意按钮或输入框；如发卡行通过手机 App 弹窗确认，在手机确认后点击「我已完成验证 · 继续执行」返回订单页。每个成员、每个订单的浏览器 Cookie 与画面互相隔离。';
+      : (isPaymentInspection
+        ? '这是独立的 noVNC 浏览器，不会连接上游原订单画面，也不会自动同步你的 Google 登录态。请在远程浏览器中登录同一 Google 账号，查看 Google Pay 的付款资料、卡片和活动记录。'
+        : '支持直接点击上方验证画面中的任意按钮或输入框；如发卡行通过手机 App 弹窗确认，在手机确认后点击「我已完成验证 · 继续执行」返回订单页。每个成员、每个订单的浏览器 Cookie 与画面互相隔离。');
   }
 
   applySurfaceVisibility();
@@ -318,7 +327,7 @@ function focusFrame() {
 
 function updateScopeLabel() {
   const orderNo = scopeOrderNo();
-  const label = orderNo ? `订单 ${orderNo}` : '个人隔离浏览器';
+  const label = orderNo ? `订单 ${orderNo}${state.inspectMode === 'card-payment' ? ' · 失败检查' : ''}` : '个人隔离浏览器';
   const el = $('novnc-scope-label');
   if (el) el.textContent = `${label} · 每个会话独立 Cookie 与显示画面`;
 }
@@ -357,9 +366,22 @@ async function createSession({ restart = false } = {}) {
     });
     const data = await api('/api/public/novnc/session', {
       method: 'POST',
-      body: JSON.stringify({ scope: state.scope })
+      body: JSON.stringify({
+        scope: state.scope,
+        ...(state.inspectMode ? { inspect: state.inspectMode } : {})
+      })
     });
     openSession(data.session);
+    if (state.inspectMode === 'card-payment' && data.session?.id) {
+      try {
+        await api(`/api/public/novnc/session/${encodeURIComponent(data.session.id)}/navigate`, {
+          method: 'POST',
+          body: JSON.stringify({ url: CARD_PAYMENT_INSPECTION_URL })
+        });
+      } catch {
+        toast('浏览器已启动，但自动打开 Google Pay 失败，请在远程地址栏手动输入 pay.google.com', 'bad');
+      }
+    }
     if (restart) toast('隔离浏览器已重启，旧登录态已清除', 'ok');
   } catch (error) {
     state.session = null;
@@ -653,6 +675,16 @@ function applyOrderView(order) {
     state.orderTerminal = true;
     stopOrderPolling();
     stopThreeDsPolling();
+    if (status === 'FAILED' && state.inspectMode === 'card-payment') {
+      setTitle('查看卡片验证失败详情', '下方是独立 noVNC 浏览器并已前往 Google Pay。请登录同一 Google 账号，查看付款资料、银行卡和活动记录；此浏览器不会连接上游原订单画面。');
+      setPrompt(order.errorMessage || stageLabel || '卡片验证失败');
+      setCountdown('订单失败 · 可检查账号', 'is-bad');
+      setConnectionHint('独立 noVNC 浏览器 · 请手动登录 Google 账号');
+      setStatus('失败检查浏览器', 'pill-bad');
+      if (state.surface === 'novnc') setScreenStatus('订单失败 · 独立检查浏览器');
+      updateSurfaceUi();
+      return;
+    }
     setTitle('订单未能完成', '订单已结束。你仍然可以使用下方隔离浏览器手动处理验证，或返回工作台查看订单详情。');
     setPrompt(order.errorMessage || stageLabel || '订单已结束');
     setCountdown('订单已结束', 'is-bad');
@@ -957,6 +989,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
 
 (async () => {
   state.scope = currentScope();
+  state.inspectMode = new URLSearchParams(location.search).get('inspect') === 'card-payment' ? 'card-payment' : '';
   updateScopeLabel();
   applyTheme(localStorage.getItem('portal_theme') || 'auto');
   setCountdown('正在准备验证窗口…');

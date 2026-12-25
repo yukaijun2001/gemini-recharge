@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import {
   ACCOUNT_BILLING_PROFILE_EXISTS_CODE,
   ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE,
@@ -13,12 +14,19 @@ import {
 } from '../src/services/redeem-service.js';
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 import { createPortalApp } from '../src/server.js';
+import { mountNovncRoutes } from '../src/routes/novnc.js';
 import { parseBatchCards } from '../src/utils/card.js';
 import { COOKIE_NAME } from '../src/utils/admin-auth.js';
 import {
   US_TAX_FREE_BILLING_ADDRESSES,
   generateBillingAddress
 } from '../src/utils/address.js';
+import {
+  CARD_PAYMENT_INSPECTION_KIND,
+  CARD_PAYMENT_INSPECTION_START_URL,
+  getOrderInspectionKind,
+  resolveNovncInspectionStartUrl
+} from '../src/utils/novnc-inspect.js';
 
 function createDb() {
   return {
@@ -500,6 +508,89 @@ test('submission sends reject policy and displays the billing-profile block verb
   assert.equal(finalizedCard.cardId, 'card_guard');
   assert.equal(finalizedCard.errorNote, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
   assert.equal(finalizedCard.declined, false);
+});
+
+test('card verification failures expose the noVNC payment inspection preset only', () => {
+  const failed = {
+    status: 'FAILED',
+    serviceType: 'gemini',
+    errorCode: 'SUBMIT_REJECTED',
+    errorMessage: '卡片验证未通过 [OR-CCSEH-24]（请核对卡片状态与线上支付权限，或更换其他卡片重试）。'
+  };
+  assert.equal(getOrderInspectionKind(failed), CARD_PAYMENT_INSPECTION_KIND);
+  assert.equal(
+    resolveNovncInspectionStartUrl({ inspect: CARD_PAYMENT_INSPECTION_KIND, order: failed }),
+    CARD_PAYMENT_INSPECTION_START_URL
+  );
+  assert.equal(resolveNovncInspectionStartUrl({ inspect: 'card-payment', order: { ...failed, status: 'SUCCESS' } }), null);
+  assert.equal(resolveNovncInspectionStartUrl({ inspect: 'card-payment', order: { ...failed, errorMessage: '提交未成功：邮编不匹配' } }), null);
+  assert.equal(getOrderInspectionKind({ ...failed, serviceType: 'gpt' }), null);
+  assert.equal(resolveNovncInspectionStartUrl({ inspect: 'arbitrary', order: failed }), null);
+});
+
+test('noVNC session API passes the Google Pay inspection start URL for a failed card order', async () => {
+  const failedOrder = {
+    id: 'ord_inspect',
+    orderNo: 'GM_INSPECT_001',
+    ownerId: 'usr_admin',
+    status: 'FAILED',
+    serviceType: 'gemini',
+    errorCode: 'SUBMIT_REJECTED',
+    errorMessage: '卡片验证未通过 [OR-CCSEH-24]'
+  };
+  let captured = null;
+  const app = express();
+  app.use(express.json());
+  mountNovncRoutes({
+    app,
+    publicDir: path.resolve('public'),
+    db: {
+      verifySession(token) {
+        return token === 'test-session' ? { id: 'usr_admin', role: 'admin' } : null;
+      },
+      getOrder(orderNo) {
+        return orderNo === failedOrder.orderNo ? failedOrder : null;
+      }
+    },
+    novncService: {
+      configured: true,
+      async getOrCreateSession(options) {
+        captured = options;
+        return {
+          id: 'inspection-session-001',
+          scope: options.scope,
+          label: options.label,
+          viewport: { width: 1440, height: 900 },
+          createdAt: new Date().toISOString(),
+          lastActivityAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          vncPassword: 'pass'
+        };
+      }
+    }
+  });
+  const server = await new Promise((resolve) => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  try {
+    const { port } = server.address();
+    const response = await fetch(`http://127.0.0.1:${port}/api/public/novnc/session`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'cdk_admin_sid=test-session'
+      },
+      body: JSON.stringify({
+        scope: `order:${failedOrder.orderNo}`,
+        inspect: 'card-payment'
+      })
+    });
+    assert.equal(response.status, 201);
+    assert.equal(captured.startUrl, CARD_PAYMENT_INSPECTION_START_URL);
+    assert.equal(captured.scope, `order:${failedOrder.orderNo}`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('finalizeCardUsage only consumes a card when a charge was submitted', () => {

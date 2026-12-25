@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { randomId } from '../utils/crypto.js';
 import { parseManualCookies } from '../utils/cookies.js';
+import { getOrderInspectionKind } from '../utils/novnc-inspect.js';
 
 const FAKE_EMAIL_DOMAINS = new Set([
   'example.com', 'example.org', 'example.net',
@@ -2243,6 +2244,7 @@ export class RedeemService {
       threeDsExpiresAt: isAwaiting3ds ? (order.threeDs?.expiresAt || null) : null,
       errorCode: order.errorCode,
       errorMessage: sanitizeCustomerReason(order.errorMessage),
+      inspectionKind: getOrderInspectionKind(order),
       lockedRegion,
       autoRenewCancelled: Boolean(order.autoRenewCancelled),
       cdkRefunded: Boolean(order.cdkRefunded),

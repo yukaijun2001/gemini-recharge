@@ -225,6 +225,8 @@ function renderOrderCard(order) {
   const isAwaiting3ds = Boolean(order.awaiting3ds || (order.status === 'RUNNING' && order.stage === 'AWAITING_3DS'));
   const isAwaitingRegion = Boolean(order.awaitingRegionConfirm || (order.status === 'RUNNING' && order.stage === 'AWAITING_REGION_CONFIRM'));
   const is3dsFailed = Boolean(order.status === 'FAILED' && (order.threeDsSupportRequired || /3DS/i.test(`${order.errorCode || ''} ${order.errorMessage || ''}`)));
+  const isCardVerificationFailure = Boolean(order.status === 'FAILED' && order.inspectionKind === 'card-payment');
+  const needsInspectionActions = is3dsFailed || isCardVerificationFailure;
   const canReopenCloud = Boolean(isAwaitingLogin && state.activeCloudSession?.orderNo === order.orderNo && state.activeCloudSession?.wsPath);
   const statusMap = {
     PENDING: { cls: 'pill-warn', text: '排队等待', pct: 20 },
@@ -318,14 +320,15 @@ function renderOrderCard(order) {
       ` : ''}
 
       ${order.status === 'FAILED' ? `
-        <div class="notice-bar is-danger ${order.errorCode === 'REGION_LOCKED' || is3dsFailed ? 'is-warn-tag' : ''}" style="margin-bottom:12px;${is3dsFailed ? 'flex-direction:column;align-items:flex-start;gap:8px;' : ''}">
+        <div class="notice-bar is-danger ${order.errorCode === 'REGION_LOCKED' || needsInspectionActions ? 'is-warn-tag' : ''}" style="margin-bottom:12px;${needsInspectionActions ? 'flex-direction:column;align-items:flex-start;gap:8px;' : ''}">
           <div class="three-ds-support-head">
-            <span class="notice-tag">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : (is3dsFailed ? '3DS 验证未完成' : '失败原因')}</span>
+            <span class="notice-tag">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : (is3dsFailed ? '3DS 验证未完成' : (isCardVerificationFailure ? '卡片验证失败' : '失败原因'))}</span>
             <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}</span>
           </div>
-          ${is3dsFailed ? `
+          ${isCardVerificationFailure ? '<div class="muted" style="font-size:12px;">打开后会进入独立 noVNC 浏览器，不会连接上游原订单画面；请在浏览器内登录同一 Google 账号，查看 Google Pay 的付款资料和活动记录。</div>' : ''}
+          ${needsInspectionActions ? `
             <div class="three-ds-support-actions">
-              <a class="btn btn-primary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}" target="_blank" rel="noopener">打开人工验证工作台</a>
+              <a class="btn btn-primary btn-sm" href="/novnc?scope=${encodeURIComponent(`order:${order.orderNo}`)}${isCardVerificationFailure ? '&inspect=card-payment' : ''}" target="_blank" rel="noopener">${isCardVerificationFailure ? '打开 noVNC 浏览器检查' : '打开人工验证工作台'}</a>
               <button class="btn btn-secondary btn-sm" type="button" data-copy-text="${esc(order.orderNo)}">复制订单号 (${esc(order.orderNo)})</button>
               ${support ? `<a class="btn btn-ghost btn-sm" href="${esc(support.href)}" target="_blank" rel="noopener">需要协助？联系客服 (${esc(support.raw)})</a>` : ''}
             </div>

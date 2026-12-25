@@ -2714,6 +2714,12 @@ document.addEventListener('click', async (e) => {
           <button class="btn btn-primary btn-xs" type="button" data-ord-3ds="${esc(o.id)}">立即人工 3DS 验证</button>
         </div>
       ` : ''}
+      ${o.status === 'FAILED' && o.inspectionKind === 'card-payment' ? `
+        <div class="three-ds-prompt" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <span>该订单在卡片验证阶段失败，可打开独立 noVNC 浏览器并登录该 Google 账号检查 Google Pay 付款资料与活动记录（不会连接上游原订单画面）。</span>
+          <a class="btn btn-primary btn-xs" href="/novnc?scope=${encodeURIComponent(`order:${o.orderNo}`)}&inspect=card-payment" target="_blank" rel="noopener">打开 noVNC 浏览器检查</a>
+        </div>
+      ` : ''}
       <div class="form-grid" style="margin-bottom:14px;">
         <div><span class="muted">下单成员</span><div><strong>${esc(o.ownerName || 'admin')}</strong> <span class="pill ${o.ownerRole === 'member' ? 'pill-info' : 'pill-muted'}">${o.ownerRole === 'member' ? '普通成员' : '超级管理员'}</span></div></div>
         <div><span class="muted">套餐 / 模式</span><div>${esc(o.planName)} (${esc(o.upstreamPlanId)}) · <strong>${esc(modeText)}</strong></div></div>

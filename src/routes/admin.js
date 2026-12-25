@@ -7,6 +7,7 @@ import { parseCardSpreadsheet } from '../utils/card-sheet.js';
 import { toPublicUpstreamTestResult } from '../services/upstream.js';
 import { applyUpdateBundle } from '../services/updater.js';
 import { allowedUpstreamOrigins, safeUpstreamRequest } from '../utils/safe-url.js';
+import { getOrderInspectionKind } from '../utils/novnc-inspect.js';
 import {
   COOKIE_NAME,
   parseCookies,
@@ -559,7 +560,7 @@ export function mountAdminRoutes({
   function sanitizeAdminOrder(order) {
     if (!order || typeof order !== 'object') return order;
     const { upstreamOrderToken: _t, upstreamSessionToken: _st, ...safe } = order;
-    return safe;
+    return { ...safe, inspectionKind: getOrderInspectionKind(order) };
   }
 
   app.get('/api/admin/orders', requireAdmin, (req, res) => {

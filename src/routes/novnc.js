@@ -2,6 +2,7 @@ import path from 'node:path';
 import express from 'express';
 import { getSessionFromRequest, createRequireAuth } from '../utils/admin-auth.js';
 import { NovncServiceError } from '../services/novnc.js';
+import { resolveNovncInspectionStartUrl } from '../utils/novnc-inspect.js';
 
 function createRateLimiter({ windowMs, max, message = '请求过于频繁，请稍后再试' }) {
   const hits = new Map();
@@ -82,7 +83,7 @@ export function mountNovncRoutes({ app, db, novncService, publicDir }) {
     const scope = normalizeScope(rawScope);
     if (!scope) throw new NovncServiceError(400, 'INVALID_SCOPE', '远程浏览器隔离范围参数无效');
     if (scope === 'workspace') {
-      return { scope, label: '个人隔离浏览器' };
+      return { scope, label: '个人隔离浏览器', order: null };
     }
     const orderNo = scope.slice('order:'.length);
     const order = db.getOrder(orderNo) || db.getOrder(orderNo.toUpperCase());
@@ -90,7 +91,7 @@ export function mountNovncRoutes({ app, db, novncService, publicDir }) {
     if (req.user.role !== 'admin' && (order.ownerId || 'admin') !== req.user.id) {
       throw new NovncServiceError(404, 'ORDER_NOT_FOUND', '关联订单不存在');
     }
-    return { scope, label: `订单 ${order.orderNo}` };
+    return { scope, label: `订单 ${order.orderNo}`, order };
   }
 
   async function ownedSession(req, id) {
@@ -124,11 +125,13 @@ export function mountNovncRoutes({ app, db, novncService, publicDir }) {
       if (!novncService?.configured) {
         throw new NovncServiceError(503, 'NOVNC_NOT_CONFIGURED', '远程浏览器服务尚未部署');
       }
-      const { scope, label } = await resolveScopeAndLabel(req, req.body?.scope);
+      const { scope, label, order } = await resolveScopeAndLabel(req, req.body?.scope);
+      const startUrl = resolveNovncInspectionStartUrl({ inspect: req.body?.inspect, order });
       const session = await novncService.getOrCreateSession({
         ownerId: req.user.id,
         scope,
-        label
+        label,
+        startUrl
       });
       return res.status(201).json({ ok: true, session: sessionView(session) });
     } catch (error) {
