@@ -665,6 +665,11 @@ body {
   max-width: 280px;
 }
 
+.billing-address-cell {
+  min-width: 245px;
+  line-height: 1.45;
+}
+
 .card-batch-delete-btn,
 .order-batch-delete-btn {
   margin-left: auto;

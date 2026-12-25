@@ -23,6 +23,58 @@ export const US_TAX_FREE_BILLING_ADDRESSES = [
   { address1: '824 Maryland Avenue', city: 'Dover', region: 'DE', postal: '19901' }
 ];
 
+function cleanText(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function stableHash(value) {
+  let hash = 2166136261;
+  for (const ch of String(value || '0')) {
+    hash ^= ch.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function canonicalTaxFreeAddress(input = {}) {
+  const address1 = cleanText(input.address1);
+  const city = cleanText(input.city);
+  const region = cleanText(input.region);
+  const postal = cleanText(input.postal);
+  return US_TAX_FREE_BILLING_ADDRESSES.find((item) => (
+    address1 === cleanText(item.address1)
+    && city === cleanText(item.city)
+    && (region === cleanText(item.region) || region === 'delaware')
+    && postal === cleanText(item.postal)
+  )) || null;
+}
+
+function defaultUsPhone(seed) {
+  const hash = stableHash(seed);
+  const exchange = 200 + (hash % 800);
+  const line = hash % 10000;
+  return `+1-302-${exchange}-${String(line).padStart(4, '0')}`;
+}
+
+export function normalizeTaxFreeBillingAddress(input = {}) {
+  const seed = input.numberHash || input.id || input.last4 || input.number || 'default-us-tax-free';
+  const matched = canonicalTaxFreeAddress(input);
+  const preset = matched || US_TAX_FREE_BILLING_ADDRESSES[stableHash(seed) % US_TAX_FREE_BILLING_ADDRESSES.length];
+  const existingPhone = String(input.phone || '').trim();
+  const phone = matched && /^\+1-302-\d{3}-\d{4}$/.test(existingPhone)
+    ? existingPhone
+    : defaultUsPhone(seed);
+  return {
+    billingCountry: 'US',
+    address1: preset.address1,
+    address2: '',
+    city: preset.city,
+    region: preset.region,
+    postal: preset.postal,
+    phone
+  };
+}
+
 const POOLS = {
   JP: {
     regions: [
@@ -198,13 +250,30 @@ function pick(list) {
   return list[Math.floor(Math.random() * list.length)];
 }
 
+export function generateCardholderName() {
+  return `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
+}
+
 export function generateBillingAddress(countryCode = 'JP') {
   const code = String(countryCode || 'JP').toUpperCase();
+  if (code === 'US') {
+    const binding = normalizeTaxFreeBillingAddress({ numberHash: String(Math.random()) });
+    return {
+      country: 'US',
+      holder: generateCardholderName(),
+      address1: binding.address1,
+      address2: binding.address2,
+      city: binding.city,
+      region: binding.region,
+      postal: binding.postal,
+      phone: binding.phone
+    };
+  }
   const pool = POOLS[code] || POOLS.US;
   const [region, postal, city, address1] = pick(pool.regions);
   return {
     country: code,
-    holder: `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`,
+    holder: generateCardholderName(),
     ...pool.build(region, postal, city, address1)
   };
 }

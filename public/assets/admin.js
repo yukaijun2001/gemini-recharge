@@ -1533,6 +1533,8 @@ async function loadCards() {
           const usedDisabledHint = c.status === 'disabled' && Number(c.usedCount || 0) >= 1
             ? `已用 ${c.usedCount} 次自动禁用${c.note ? ` · ${c.note}` : ''}`
             : (c.note || '');
+          const billingCountry = c.billingCountry === 'US' ? 'United States' : (c.billingCountry || 'United States');
+          const billingLocation = `${c.city || ''}${c.region ? `${c.city ? ', ' : ''}${c.region}` : ''}${c.postal ? ` ${c.postal}` : ''}`.trim();
           const statusActionBtn = c.status === 'active'
             ? `<button class="btn btn-ghost btn-xs" data-card-status="${esc(c.id)}" data-next="disabled">禁用</button>`
             : (Number(c.usedCount || 0) >= 1
@@ -1545,6 +1547,10 @@ async function loadCards() {
           <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" data-copy-field="exp" title="点击复制有效期" aria-label="复制有效期 ${esc(c.exp)}"><strong>${esc(c.exp)}</strong>${copyIconSvg}</button></td>
           <td class="mono"><button class="card-copy-btn" type="button" data-card-copy="${esc(c.id)}" data-copy-field="cvv" title="点击复制 CVV" aria-label="复制 CVV"><strong>CVV</strong>${copyIconSvg}</button></td>
           <td class="mono">${esc(c.country)}</td>
+          <td class="wrap-cell billing-address-cell">
+            <strong>${esc(c.address1 || '')}</strong>
+            <div class="muted">${esc(billingLocation)} · ${esc(billingCountry)}</div>
+          </td>
           <td class="mono">${esc(c.groupTag)}</td>
           <td><strong>${esc(c.usedCount)}</strong> / 1${c.inUseCount ? ` <span class="muted">(占用${c.inUseCount})</span>` : ''}</td>
           <td>${esc(c.cooldownSec || 0)}</td>
@@ -1555,7 +1561,7 @@ async function loadCards() {
           </td>
         </tr>`;
         }).join('')
-      : '<tr><td colspan="10" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
+      : '<tr><td colspan="11" class="muted">卡池为空，请点击右上角添加单张卡或批量导入</td></tr>';
     renderCardsSelection();
   } catch (err) {
     toast(err.message, 'bad');
@@ -1603,10 +1609,11 @@ $('btn-open-card-modal').addEventListener('click', () => {
       <label>可用次数（一卡一用）<input name="maxUses" class="input" type="number" min="1" max="1" value="1" readonly></label>
       <label>单卡冷却时间(秒)<input name="cooldownSec" class="input" type="number" min="0" value="0"></label>
       <label>持卡人姓名（留空自动生成）<input name="holder" class="input" placeholder="LI BAI"></label>
-      <label>邮编（留空按地区自动生成）<input name="postal" class="input" placeholder="美国地区默认 19904 / 19901"></label>
-      <label class="span-2">账单街道地址（可选，留空时美国地区使用特拉华免税地址）<input name="address1" class="input" placeholder="例如 696 South West Street, Dover, DE 19904"></label>
-      <label>城市（可选）<input name="city" class="input" placeholder="美国地区默认 Dover"></label>
-      <label>州/省（可选）<input name="region" class="input" placeholder="美国地区默认 DE"></label>
+      <div class="span-2 twofa-banner">每张卡必须固定绑定 Dover, Delaware 免税账单地址；留空会自动分配，填写非免税白名单地址时保存后也会自动换绑。</div>
+      <label>邮编（留空自动绑定）<input name="postal" class="input" placeholder="19904 / 19901"></label>
+      <label class="span-2">账单街道地址（可选，非免税白名单会自动校正）<input name="address1" class="input" placeholder="696 South West Street 或 824 Maryland Avenue"></label>
+      <label>城市（可选）<input name="city" class="input" placeholder="Dover"></label>
+      <label>州/省（可选）<input name="region" class="input" placeholder="DE"></label>
       <label class="span-2">备注<input name="note" class="input"></label>
       <div class="span-2"><button class="btn btn-primary full" type="submit">加密入库</button></div>
     </form>

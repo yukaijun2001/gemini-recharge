@@ -627,7 +627,7 @@ test('bulk card deletion removes selected unique IDs and reports missing IDs', (
   }
 });
 
-test('US card acquisition fills blank billing details with a Delaware tax-free address', () => {
+test('every card is permanently bound to a Delaware tax-free billing address', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-us-tax-free-address-'));
   try {
     assert.deepEqual(US_TAX_FREE_BILLING_ADDRESSES, [
@@ -655,17 +655,99 @@ test('US card acquisition fills blank billing details with a Delaware tax-free a
       country: 'US'
     });
     assert.ok(added.card, JSON.stringify(added));
+    assert.equal(added.card.billingCountry, 'US');
+    assert.equal(added.card.city, 'Dover');
+    assert.equal(added.card.region, 'DE');
+    const initialBinding = US_TAX_FREE_BILLING_ADDRESSES.find((item) => (
+      item.address1 === added.card.address1 && item.postal === added.card.postal
+    ));
+    assert.ok(initialBinding, JSON.stringify(added.card));
 
     const acquired = db.acquireCardForOrder({ countryCode: 'US' });
     assert.ok(acquired.payload, JSON.stringify(acquired));
     assert.equal(acquired.payload.country, 'US');
-    assert.equal(acquired.payload.city, 'Dover');
-    assert.equal(acquired.payload.region, 'DE');
+    assert.equal(acquired.payload.address1, initialBinding.address1);
+    assert.equal(acquired.payload.city, initialBinding.city);
+    assert.equal(acquired.payload.region, initialBinding.region);
+    assert.equal(acquired.payload.postal, initialBinding.postal);
     assert.match(acquired.payload.phone, /^\+1-302-\d{3}-\d{4}$/);
+    db.finalizeCardUsage(acquired.cardId, { succeeded: false });
+
+    const restartedDb = new PortalDb({ dataDir: dir });
+    const restartedAcquire = restartedDb.acquireCardForOrder({ countryCode: 'US' });
+    assert.equal(restartedAcquire.payload.address1, initialBinding.address1);
+    assert.equal(restartedAcquire.payload.postal, initialBinding.postal);
+    assert.equal(restartedAcquire.payload.phone, acquired.payload.phone);
+
+    const preserved = restartedDb.addCard({
+      number: '4242424242424242',
+      exp: '12/34',
+      cvv: '456',
+      country: 'ANY',
+      address1: '824 Maryland Avenue',
+      city: 'Dover',
+      region: 'Delaware',
+      postal: '19901'
+    });
+    assert.ok(preserved.card, JSON.stringify(preserved));
+    assert.equal(preserved.card.address1, '824 Maryland Avenue');
+    assert.equal(preserved.card.postal, '19901');
+    assert.equal(preserved.card.region, 'DE');
+    assert.equal(preserved.card.billingCountry, 'US');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('legacy and edited non-tax-free card addresses are automatically rebound', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-tax-free-rebind-'));
+  try {
+    const originalDb = new PortalDb({ dataDir: dir });
+    const added = originalDb.addCard({
+      number: '4000056655665556',
+      exp: '12/34',
+      cvv: '789',
+      country: 'ANY'
+    });
+    assert.ok(added.card);
+
+    const legacy = originalDb.state.cards[0];
+    legacy.billingCountry = '';
+    legacy.address1 = '123 Main Street';
+    legacy.city = 'Portland';
+    legacy.region = 'OR';
+    legacy.postal = '97205';
+    legacy.phone = '+1-503-555-0100';
+    originalDb.save();
+
+    const migratedDb = new PortalDb({ dataDir: dir });
+    const migrated = migratedDb.listCards()[0];
+    assert.equal(migrated.billingCountry, 'US');
+    assert.equal(migrated.city, 'Dover');
+    assert.equal(migrated.region, 'DE');
     assert.ok(US_TAX_FREE_BILLING_ADDRESSES.some((item) => (
-      item.address1 === acquired.payload.address1
-      && item.postal === acquired.payload.postal
+      item.address1 === migrated.address1 && item.postal === migrated.postal
     )));
+    assert.match(migrated.phone, /^\+1-302-\d{3}-\d{4}$/);
+
+    const edited = migratedDb.updateCard(migrated.id, {
+      address1: '999 Wrong Road',
+      city: 'New York',
+      region: 'NY',
+      postal: '10001'
+    });
+    assert.ok(edited.card, JSON.stringify(edited));
+    assert.equal(edited.card.billingCountry, 'US');
+    assert.equal(edited.card.city, 'Dover');
+    assert.equal(edited.card.region, 'DE');
+    assert.ok(US_TAX_FREE_BILLING_ADDRESSES.some((item) => (
+      item.address1 === edited.card.address1 && item.postal === edited.card.postal
+    )));
+
+    const acquired = migratedDb.acquireCardForOrder({ countryCode: 'JP' });
+    assert.equal(acquired.payload.country, 'US');
+    assert.equal(acquired.payload.address1, edited.card.address1);
+    assert.equal(acquired.payload.postal, edited.card.postal);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

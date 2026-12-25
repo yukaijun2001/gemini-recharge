@@ -77,7 +77,11 @@ import {
   randomToken,
   randomId
 } from '../utils/crypto.js';
-import { DEFAULT_COUNTRIES, generateBillingAddress } from '../utils/address.js';
+import {
+  DEFAULT_COUNTRIES,
+  generateCardholderName,
+  normalizeTaxFreeBillingAddress
+} from '../utils/address.js';
 import { validateCardInput, maskCardSummary } from '../utils/card.js';
 import {
   generateTotpSecret,
@@ -407,6 +411,21 @@ export function recoverUnchargedPlanFailureCards(state, ts = nowIso()) {
   return recovered;
 }
 
+const TAX_FREE_BILLING_FIELDS = ['billingCountry', 'address1', 'address2', 'city', 'region', 'postal', 'phone'];
+
+function applyTaxFreeBillingBinding(card, ts = nowIso()) {
+  const bound = normalizeTaxFreeBillingAddress(card);
+  let changed = false;
+  for (const field of TAX_FREE_BILLING_FIELDS) {
+    if (card[field] !== bound[field]) {
+      card[field] = bound[field];
+      changed = true;
+    }
+  }
+  if (changed) card.updatedAt = ts;
+  return changed;
+}
+
 function resolveAdminSessionTtlMs(rawHours) {
   const raw = Number(rawHours);
   const hours = Number.isFinite(raw) && raw > 0 ? Math.min(168, Math.max(1, raw)) : 12;
@@ -631,6 +650,7 @@ export class PortalDb {
         c.updatedAt = ts;
         changed = true;
       }
+      if (applyTaxFreeBillingBinding(c, ts)) changed = true;
     }
     if (recoverUnchargedPlanFailureCards(this.state, ts) > 0) {
       changed = true;
@@ -1958,6 +1978,7 @@ export class PortalDb {
       exp: c.exp,
       holder: c.holder,
       country: c.country,
+      billingCountry: c.billingCountry || 'US',
       address1: c.address1,
       address2: c.address2,
       city: c.city,
@@ -2033,6 +2054,7 @@ export class PortalDb {
       return { error: 'CARD_DUPLICATE', details: [`卡号尾号 ${cardData.last4} 已存在于卡池中`] };
     }
     const ts = nowIso();
+    const billing = normalizeTaxFreeBillingAddress({ ...cardData, numberHash });
     const record = {
       id: randomId('card'),
       numberEnc: encryptSecret(cardData.number, this.masterKey),
@@ -2044,12 +2066,13 @@ export class PortalDb {
       exp: cardData.exp,
       holder: cardData.holder,
       country: cardData.country,
-      address1: cardData.address1,
-      address2: cardData.address2,
-      city: cardData.city,
-      region: cardData.region,
-      postal: cardData.postal,
-      phone: cardData.phone,
+      billingCountry: billing.billingCountry,
+      address1: billing.address1,
+      address2: billing.address2,
+      city: billing.city,
+      region: billing.region,
+      postal: billing.postal,
+      phone: billing.phone,
       groupTag: cardData.groupTag,
       maxUses: 1,
       usedCount: 0,
@@ -2087,6 +2110,7 @@ export class PortalDb {
     if (typeof patch.country === 'string' && patch.country.trim()) {
       card.country = patch.country.trim().toUpperCase();
     }
+    applyTaxFreeBillingBinding(card);
     card.maxUses = 1;
     if (patch.cooldownSec !== undefined) {
       card.cooldownSec = Math.max(0, Math.min(86400, Number(patch.cooldownSec) || 0));
@@ -2226,12 +2250,13 @@ export class PortalDb {
       chosen = pool[0];
     }
 
+    applyTaxFreeBillingBinding(chosen);
+    const usedAt = nowIso();
     chosen.inUseCount = Number(chosen.inUseCount || 0) + 1;
-    chosen.lastUsedAt = nowIso();
-    chosen.updatedAt = nowIso();
+    chosen.lastUsedAt = usedAt;
+    chosen.updatedAt = usedAt;
     this.save();
 
-    const generated = generateBillingAddress(targetCountry);
     const rawNumber = decryptSecret(chosen.numberEnc, this.masterKey);
     const rawCvv = decryptSecret(chosen.cvvEnc, this.masterKey);
 
@@ -2243,14 +2268,14 @@ export class PortalDb {
         number: rawNumber,
         exp: chosen.exp,
         cvv: rawCvv,
-        holder: chosen.holder || generated.holder,
-        country: chosen.country === 'ANY' ? targetCountry : chosen.country,
-        address1: chosen.address1 || generated.address1,
-        address2: chosen.address2 || '',
-        city: chosen.city || generated.city,
-        region: chosen.region || generated.region,
-        postal: chosen.postal || generated.postal,
-        phone: chosen.phone || generated.phone
+        holder: chosen.holder || generateCardholderName(),
+        country: chosen.billingCountry,
+        address1: chosen.address1,
+        address2: chosen.address2,
+        city: chosen.city,
+        region: chosen.region,
+        postal: chosen.postal,
+        phone: chosen.phone
       }
     };
   }
