@@ -11,7 +11,7 @@
 ## 历史更新（v1.2.4）
 
 - **仅允许浏览器插件一键授权开关（默认开启）**：后台系统设置新增 `extensionOnlyAuth`（默认开启），自动隐藏前台手动粘贴 Cookie 入口并在接口层返回 `403 EXTENSION_AUTH_REQUIRED`，引导用户统一通过配套浏览器插件一键授权；管理员可按需在后台随时开启或关闭。
-- **账号支付锁区卡单审批机制（`AWAITING_REGION_CONFIRM`）**：当用户兑换 CDK 时若检测到 Google 账号支付资料锁定在其他国家（与下单地区不一致），系统不再直接盲扣或直接失败，而是**先卡单挂起**并立即通过 Telegram（`orderRegionLock`）与后台通知管理员。管理员在后台「兑换订单」点击 **「锁区审批」** 可查看真实锁定地区，选择 **「按锁定地区继续执行付款」**（仅允许锁定地区）或 **「拒绝并取消订单（退回 CDK）」**；客户前台同步清晰回显锁区国家与审核状态。
+- **已有账单资料账号保护**：卡池绑卡订单在填卡/扣款前固定使用 `regionLockPolicy: "reject"`。一旦上游检测到账号本身已有账单/支付资料，订单立即终止并提示 **“当前账号与系统账单地址不符，请手动关闭账单资料”**，不会绑定卡池卡片、不会发起扣款，也不会进入管理员锁区审批继续付款。仅明确选择「复用账号已有卡」的升级订单保留原锁区审批流程。
 - **全面适配 Plus / 年付 AI 套餐目录**：默认内置并支持同步上游 `GEMINI_PLUS`、`GEMINI_PLUS_ANNUAL`、`GEMINI_PRO`、`GEMINI_PRO_ANNUAL`、`GEMINI_ULTRA_5X`、`GEMINI_ULTRA_20X`（排除纯空间套餐，Ultra 仅支持月付）。
 - **管理后台一键在线更新**：仪表盘点击「检测更新」→「一键在线更新」即可凭已配置的上游 API Key 自动拉取主站更新包，逐文件 SHA-256 校验、自动备份旧文件至 `data/update-backups/`、原子覆写并平滑触发 Docker/进程守护自动重启生效，全程不触碰 `data/`、`.env` 与 `default-config.json`。
 
@@ -48,7 +48,7 @@
 
 直接对接管理员在后台配置的上游主站 `/api/v1/*` 接口：
 - 鉴权：`Authorization: Bearer gp_live_xxx`（在主站个人中心「API 对接」生成）
-- 流程：`POST /api/v1/sessions/slot` → 扩展一键授权或手动推送 Cookie → `POST /api/v1/orders`（传入 `plan`, `region`, `regionLockPolicy: "confirm"`, `sessionId`, `sessionToken`, `proxy`, `card`）→ 轮询 `GET /api/v1/orders/:id`；若遇账号支付锁区（`AWAITING_REGION_CONFIRM`），自动卡单通知管理员并通过 `GET/POST /api/v1/orders/:id/region-confirm` 审批放行或取消；若遇发卡行 3DS（`AWAITING_3DS`），订单所属用户与管理员均可通过前台或管理后台代理调用 `GET /api/v1/orders/:id/3ds`、`GET /api/v1/orders/:id/3ds/screenshot?format=base64` 与 `POST /api/v1/orders/:id/3ds/action` 完成人工验证。
+- 流程：`POST /api/v1/sessions/slot` → 扩展一键授权或手动推送 Cookie → `POST /api/v1/orders`（卡池绑卡订单固定传入 `regionLockPolicy: "reject"`，并传入 `plan`, `region`, `sessionId`, `sessionToken`, `proxy`, `card`）→ 轮询 `GET /api/v1/orders/:id`；若上游检测到账号已有账单/支付资料，订单在绑卡前终止并显示“当前账号与系统账单地址不符，请手动关闭账单资料”；仅明确复用账号已有卡的升级订单保留 `AWAITING_REGION_CONFIRM` 锁区审批；若遇发卡行 3DS（`AWAITING_3DS`），订单所属用户与管理员均可通过前台或管理后台代理调用 `GET /api/v1/orders/:id/3ds`、`GET /api/v1/orders/:id/3ds/screenshot?format=base64` 与 `POST /api/v1/orders/:id/3ds/action` 完成人工验证。
 
 ## 低风控节奏（后台可配置）
 

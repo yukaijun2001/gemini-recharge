@@ -18,6 +18,93 @@ const ORDER_PACING_DEFAULTS = Object.freeze({
 // 上游会话位（session slot）有效期 30 分钟，过期后需要重新申请并重新推送账号
 const SLOT_TTL_MS = 30 * 60 * 1000;
 const SLOT_DEAD_UPSTREAM_ERRORS = new Set(['SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'SESSION_TOKEN_INVALID']);
+export const ACCOUNT_BILLING_PROFILE_EXISTS_CODE = 'ACCOUNT_BILLING_PROFILE_EXISTS';
+export const ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE = '当前账号与系统账单地址不符，请手动关闭账单资料';
+
+const EXISTING_BILLING_PROFILE_CODES = new Set([
+  'REGION_LOCKED',
+  'BILLING_PROFILE_EXISTS',
+  'BILLING_PROFILE_ALREADY_EXISTS',
+  'PAYMENT_PROFILE_EXISTS',
+  'PAYMENT_PROFILE_ALREADY_EXISTS',
+  'ACCOUNT_BILLING_PROFILE_EXISTS',
+  'ACCOUNT_HAS_BILLING_PROFILE'
+]);
+
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    if (value !== null && value !== undefined && String(value).trim()) return String(value).trim();
+  }
+  return '';
+}
+
+// 上游在填卡/扣款前检测到账号已有支付资料时，统一转为终止信号，不允许继续确认付款。
+export function isExistingBillingProfileFailure(payload, fallbackText = '') {
+  const outcome = payload?.outcome || {};
+  const workerResult = payload?.worker?.result || {};
+  const codes = [
+    payload?.errorCode,
+    payload?.error,
+    payload?.code,
+    outcome.code,
+    outcome.tag,
+    workerResult.code,
+    workerResult.error,
+    workerResult.errorCode
+  ].map((value) => String(value || '').trim().toUpperCase());
+  if (codes.some((code) => EXISTING_BILLING_PROFILE_CODES.has(code))) return true;
+
+  if (payload?.hasBillingProfile === true
+    || payload?.billingProfileExists === true
+    || payload?.existingBillingProfile === true
+    || outcome.billingProfileExists === true
+    || outcome.hasBillingProfile === true
+    || workerResult.billingProfileExists === true
+    || workerResult.hasBillingProfile === true) {
+    return true;
+  }
+
+  const hay = firstNonEmpty(
+    outcome.reason,
+    outcome.detail,
+    outcome.summary,
+    workerResult.detail,
+    workerResult.reason,
+    payload?.errorMessage,
+    payload?.message,
+    payload?.detail,
+    fallbackText
+  );
+  return /(?:账号|账户).{0,24}(?:已绑定|已经绑定|已有|(?<!不)存在).{0,16}(?:账单|付款|支付).{0,8}资料/i.test(hay)
+    || /(?:billing|payment)\s+profile\s+(?:already\s+exists|already\s+bound)/i.test(hay)
+    || /existing\s+(?:billing|payment)\s+profile/i.test(hay)
+    || /account\s+(?:already\s+has|has)\s+(?:an?\s+)?(?:billing|payment)\s+profile/i.test(hay);
+}
+
+export function buildRegionLockPolicy({ useExistingCard = false, pauseOnRegionLock = true } = {}) {
+  if (!useExistingCard) {
+    // 卡池绑卡订单绝不允许对已有支付资料的账号继续提交卡片或付款。
+    return { policy: 'reject', timeoutSec: undefined };
+  }
+  return pauseOnRegionLock
+    ? { policy: 'confirm', timeoutSec: 600 }
+    : { policy: 'auto', timeoutSec: undefined };
+}
+
+function billingProfileFailure() {
+  return {
+    state: 'FAILED',
+    stage: ACCOUNT_BILLING_PROFILE_EXISTS_CODE,
+    label: '账号已绑定账单资料',
+    errorCode: ACCOUNT_BILLING_PROFILE_EXISTS_CODE,
+    errorMessage: ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE,
+    cardBound: false,
+    chargeSubmitted: false,
+    cardConsumed: false,
+    retryable: false,
+    billingProfileExists: true
+  };
+}
 
 function normalizeSlotExpiresAt(value, fallbackMs) {
   if (value === null || value === undefined || value === '') return fallbackMs;
@@ -157,6 +244,15 @@ function upstreamOrderHasCharge(upstreamOrder) {
 
 export function classifyUpstreamOrder(upstreamOrder) {
   if (!upstreamOrder) return { state: 'RUNNING', stage: 'POLLING', label: '等待上游同步状态' };
+  if (isExistingBillingProfileFailure(upstreamOrder)) {
+    return {
+      ...billingProfileFailure(),
+      lockedRegion: upstreamOrder.outcome?.lockedRegion
+        || upstreamOrder.lockedRegion
+        || upstreamOrder.regionConfirm?.lockedRegion
+        || null
+    };
+  }
   const st = String(upstreamOrder.status || '').toUpperCase();
 
   if (st === 'SUBSCRIPTION_ACTIVE') {
@@ -666,6 +762,7 @@ export class RedeemService {
       && String(o.email || '').trim().toLowerCase() === target
       && o.errorCode !== 'CARD_POOL_EMPTY'
       && o.errorCode !== 'CANCELLED_BY_ADMIN'
+      && o.errorCode !== ACCOUNT_BILLING_PROFILE_EXISTS_CODE
     )).length;
   }
 
@@ -1077,14 +1174,17 @@ export class RedeemService {
       const allowedRegions = Array.isArray(settings.allowedRegions) && settings.allowedRegions.length
         ? settings.allowedRegions
         : undefined;
-      const pauseOnRegionLock = settings.pauseOnRegionLock !== false;
-      const regionLockPolicy = pauseOnRegionLock ? 'confirm' : 'auto';
+      const regionPolicy = buildRegionLockPolicy({
+        useExistingCard: effectiveUseExistingCard,
+        pauseOnRegionLock: settings.pauseOnRegionLock !== false
+      });
+      const regionLockPolicy = regionPolicy.policy;
       const created = await this.upstream.createOrder({
         planId: plan.upstreamPlanId,
         countryCode: country.code,
         allowedRegions,
         regionLockPolicy,
-        regionConfirmTimeoutSec: pauseOnRegionLock ? 600 : undefined,
+        regionConfirmTimeoutSec: regionPolicy.timeoutSec,
         orderMode: effectiveOrderMode,
         useExistingCard: effectiveUseExistingCard,
         cardLast4: effectiveUseExistingCard && explicitCardLast4 ? explicitCardLast4 : undefined,
@@ -1098,20 +1198,23 @@ export class RedeemService {
       this._deleteSlot(slotId);
 
       if (!created.ok) {
-        const declined = isPaymentDeclineError(created.data, created.detail);
+        const billingProfileBlocked = isExistingBillingProfileFailure(created.data, created.detail);
+        const declined = !billingProfileBlocked && isPaymentDeclineError(created.data, created.detail);
         if (acquired?.cardId) {
           this.db.finalizeCardUsage(acquired.cardId, {
             succeeded: false,
             declined,
-            errorNote: created.detail || created.error
+            errorNote: billingProfileBlocked ? ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE : (created.detail || created.error)
           });
         }
         const failedOrder = this.db.updateOrder(order.id, (o) => {
           o.status = 'FAILED';
           o.stage = 'SUBMIT_FAILED';
           o.stageLabel = '上游建单失败';
-          o.errorCode = created.error || 'UPSTREAM_CREATE_FAILED';
-          o.errorMessage = created.detail || created.error || '上游接口拒绝创建订单';
+          o.errorCode = billingProfileBlocked ? ACCOUNT_BILLING_PROFILE_EXISTS_CODE : (created.error || 'UPSTREAM_CREATE_FAILED');
+          o.errorMessage = billingProfileBlocked
+            ? ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE
+            : (created.detail || created.error || '上游接口拒绝创建订单');
           o.cdkRefunded = false;
           o.cardDeclined = declined;
           o.finishedAt = new Date().toISOString();
@@ -1282,14 +1385,17 @@ export class RedeemService {
       const allowedRegions = Array.isArray(settings.allowedRegions) && settings.allowedRegions.length
         ? settings.allowedRegions
         : undefined;
-      const pauseOnRegionLock = settings.pauseOnRegionLock !== false;
-      const regionLockPolicy = pauseOnRegionLock ? 'confirm' : 'auto';
+      const regionPolicy = buildRegionLockPolicy({
+        useExistingCard: effectiveUseExistingCard,
+        pauseOnRegionLock: settings.pauseOnRegionLock !== false
+      });
+      const regionLockPolicy = regionPolicy.policy;
       const created = await this.upstream.createOrder({
         planId: plan.upstreamPlanId,
         countryCode: country.code,
         allowedRegions,
         regionLockPolicy,
-        regionConfirmTimeoutSec: pauseOnRegionLock ? 600 : undefined,
+        regionConfirmTimeoutSec: regionPolicy.timeoutSec,
         orderMode: effectiveOrderMode,
         useExistingCard: effectiveUseExistingCard,
         cardLast4: effectiveUseExistingCard && explicitCardLast4 ? explicitCardLast4 : undefined,
@@ -1299,15 +1405,22 @@ export class RedeemService {
       });
 
       if (!created.ok || !created.cloudLogin?.wsPath) {
+        const billingProfileBlocked = isExistingBillingProfileFailure(created.data, created.detail);
         if (acquired?.cardId) {
           this.db.finalizeCardUsage(acquired.cardId, {
             succeeded: false,
             declined: false,
-            errorNote: created.detail || created.error || 'CLOUD_LOGIN_DISPATCH_FAILED'
+            errorNote: billingProfileBlocked
+              ? ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE
+              : (created.detail || created.error || 'CLOUD_LOGIN_DISPATCH_FAILED')
           });
         }
-        const errCode = created.error || 'CLOUD_LOGIN_DISPATCH_FAILED';
-        const errDetail = sanitizeCustomerReason(created.detail || created.message || '云端免插件节点分配失败，请稍后重试或改用插件模式');
+        const errCode = billingProfileBlocked
+          ? ACCOUNT_BILLING_PROFILE_EXISTS_CODE
+          : (created.error || 'CLOUD_LOGIN_DISPATCH_FAILED');
+        const errDetail = billingProfileBlocked
+          ? ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE
+          : sanitizeCustomerReason(created.detail || created.message || '云端免插件节点分配失败，请稍后重试或改用插件模式');
         const failedOrder = this.db.updateOrder(order.id, (o) => {
           o.status = 'FAILED';
           o.stage = 'SUBMIT_FAILED';
@@ -2030,6 +2143,14 @@ export class RedeemService {
     const action = String(payload?.action || '').trim().toLowerCase();
     if (action !== 'continue' && action !== 'cancel') {
       return { ok: false, status: 400, error: 'INVALID_REGION_CONFIRM_ACTION', message: '仅支持 continue（按锁定地区继续）或 cancel（取消订单）' };
+    }
+    if (action === 'continue' && !order.useExistingCard) {
+      return {
+        ok: false,
+        status: 409,
+        error: ACCOUNT_BILLING_PROFILE_EXISTS_CODE,
+        message: ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE
+      };
     }
     const lockedRegion = String(order.lockedRegion || order.regionConfirm?.lockedRegion || '').trim().toUpperCase();
     const cleanPayload = { action };

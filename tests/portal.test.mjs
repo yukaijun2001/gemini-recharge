@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RedeemService, classifyUpstreamOrder } from '../src/services/redeem-service.js';
+import {
+  ACCOUNT_BILLING_PROFILE_EXISTS_CODE,
+  ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE,
+  RedeemService,
+  buildRegionLockPolicy,
+  classifyUpstreamOrder,
+  isExistingBillingProfileFailure
+} from '../src/services/redeem-service.js';
 import { PortalDb, recoverUnchargedPlanFailureCards } from '../src/store/db.js';
 import { createPortalApp } from '../src/server.js';
 import { parseBatchCards } from '../src/utils/card.js';
@@ -288,6 +295,211 @@ test('uncharged subscription failures release the card and explain the state', (
   });
   assert.equal(preBindFailed.cardBound, false);
   assert.equal(preBindFailed.errorMessage, '登录失败');
+});
+
+test('card-pool orders always reject an account with an existing billing profile before card entry', () => {
+  assert.deepEqual(
+    buildRegionLockPolicy({ useExistingCard: false, pauseOnRegionLock: true }),
+    { policy: 'reject', timeoutSec: undefined }
+  );
+  assert.deepEqual(
+    buildRegionLockPolicy({ useExistingCard: false, pauseOnRegionLock: false }),
+    { policy: 'reject', timeoutSec: undefined }
+  );
+  assert.deepEqual(
+    buildRegionLockPolicy({ useExistingCard: true, pauseOnRegionLock: true }),
+    { policy: 'confirm', timeoutSec: 600 }
+  );
+  assert.deepEqual(
+    buildRegionLockPolicy({ useExistingCard: true, pauseOnRegionLock: false }),
+    { policy: 'auto', timeoutSec: undefined }
+  );
+});
+
+test('upstream billing-profile blocks stop without binding or consuming a card', () => {
+  for (const upstreamOrder of [
+    {
+      status: 'FAILED',
+      outcome: { code: 'REGION_LOCKED', lockedRegion: 'US' }
+    },
+    {
+      status: 'FAILED',
+      outcome: { code: 'BILLING_PROFILE_EXISTS' }
+    },
+    {
+      status: 'FAILED',
+      worker: { result: { hasBillingProfile: true } }
+    }
+  ]) {
+    assert.equal(isExistingBillingProfileFailure(upstreamOrder), true);
+    const classified = classifyUpstreamOrder(upstreamOrder);
+    assert.equal(classified.state, 'FAILED');
+    assert.equal(classified.errorCode, ACCOUNT_BILLING_PROFILE_EXISTS_CODE);
+    assert.equal(classified.errorMessage, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
+    assert.equal(classified.cardBound, false);
+    assert.equal(classified.chargeSubmitted, false);
+    assert.equal(classified.cardConsumed, false);
+  }
+
+  const successful = classifyUpstreamOrder({
+    status: 'SUBSCRIPTION_ACTIVE',
+    outcome: { code: 'OK', tag: '开通成功', lockedRegion: 'US' }
+  });
+  assert.equal(successful.state, 'SUCCESS');
+  assert.equal(isExistingBillingProfileFailure(successful), false);
+  assert.equal(isExistingBillingProfileFailure({
+    status: 'FAILED',
+    outcome: { reason: '账号不存在付款资料' }
+  }), false);
+});
+
+test('legacy region-confirm orders cannot continue with a card-pool debit', async () => {
+  const order = {
+    id: 'ord_region_legacy',
+    upstreamOrderId: 'up_region_legacy',
+    useExistingCard: false,
+    lockedRegion: 'US',
+    regionConfirm: { lockedRegion: 'US' },
+    events: []
+  };
+  let upstreamCalls = 0;
+  const service = new RedeemService({
+    db: {
+      getOrder() { return order; },
+      updateOrder() { throw new Error('must not update a blocked region-confirm order'); }
+    },
+    upstream: {
+      async submitOrderRegionConfirm() {
+        upstreamCalls += 1;
+        return { ok: true };
+      }
+    },
+    telegram: {}
+  });
+  const result = await service.submitOrderRegionConfirm(order.id, {
+    action: 'continue',
+    confirmRegion: 'US'
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 409);
+  assert.equal(result.error, ACCOUNT_BILLING_PROFILE_EXISTS_CODE);
+  assert.equal(result.message, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
+  assert.equal(upstreamCalls, 0);
+});
+
+test('submission sends reject policy and displays the billing-profile block verbatim', async () => {
+  let createdOrder = null;
+  let finalizedCard = null;
+  let createRequest = null;
+  const state = { orders: [] };
+  const db = {
+    state,
+    getRawSettings() {
+      return {
+        maintenanceMode: false,
+        cloudLoginEnabled: false,
+        allowedRegions: ['US'],
+        pauseOnRegionLock: true,
+        maxEmailFailures: 5,
+        orderMaxConcurrent: 1,
+        orderQueueGapMinSec: 0,
+        orderQueueGapMaxSec: 0,
+        lowCardThreshold: 0
+      };
+    },
+    getPlan() {
+      return {
+        id: 'plan_ultra',
+        name: 'Google AI Ultra 20X',
+        enabled: true,
+        serviceType: 'gemini',
+        upstreamPlanId: 'GEMINI_ULTRA_20X',
+        orderMode: 'new',
+        cardBindMode: 'pool_card',
+        allowUserCountry: true,
+        defaultCountry: 'US'
+      };
+    },
+    getCountry() {
+      return { code: 'US', name: 'United States', flag: '🇺🇸', enabled: true, proxy: '' };
+    },
+    checkMemberQuota() { return { ok: true }; },
+    acquireCardForOrder() {
+      return {
+        cardId: 'card_guard',
+        last4: '9835',
+        masked: 'MASTERCARD 558325••••9835 (07/29)',
+        payload: {
+          number: '5583252337589835',
+          exp: '07/29',
+          cvv: '123',
+          holder: 'TEST USER',
+          country: 'US',
+          address1: '696 South West Street',
+          city: 'Dover',
+          region: 'DE',
+          postal: '19904',
+          phone: '+1-302-555-0100'
+        }
+      };
+    },
+    createOrder(order) {
+      createdOrder = structuredClone(order);
+      state.orders.push(createdOrder);
+      return createdOrder;
+    },
+    updateOrder(id, updater) {
+      const order = state.orders.find((item) => item.id === id);
+      updater(order);
+      return order;
+    },
+    finalizeCardUsage(cardId, result) {
+      finalizedCard = { cardId, ...result };
+    },
+    getCardStats() { return { remainingUses: 10 }; }
+  };
+  const service = new RedeemService({
+    db,
+    upstream: {
+      async createOrder(payload) {
+        createRequest = payload;
+        return { ok: false, error: 'BILLING_PROFILE_EXISTS', detail: '账号已有账单资料' };
+      }
+    },
+    telegram: {
+      async notifyOrderFailed() {},
+      async notifyLowCard() {}
+    }
+  });
+  service.slots.set('slot_guard', {
+    id: 'slot_guard',
+    ownerId: 'admin',
+    planId: 'plan_ultra',
+    hasSession: true,
+    email: 'guardtest@gmail.com',
+    expiresAt: Date.now() + 60_000,
+    upstreamSessionId: 'up_session',
+    upstreamSessionToken: 'up_token',
+    submitting: false
+  });
+
+  const result = await service.submitRedemption({
+    planId: 'plan_ultra',
+    slotId: 'slot_guard',
+    countryCode: 'US'
+  });
+
+  assert.equal(result.ok, false);
+  assert.ok(createRequest, `submission returned before upstream create: ${JSON.stringify(result)}`);
+  assert.equal(createRequest.regionLockPolicy, 'reject');
+  assert.equal(createRequest.regionConfirmTimeoutSec, undefined);
+  assert.equal(result.error, ACCOUNT_BILLING_PROFILE_EXISTS_CODE);
+  assert.equal(result.message, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
+  assert.equal(createdOrder.errorCode, ACCOUNT_BILLING_PROFILE_EXISTS_CODE);
+  assert.equal(createdOrder.errorMessage, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
+  assert.equal(finalizedCard.cardId, 'card_guard');
+  assert.equal(finalizedCard.errorNote, ACCOUNT_BILLING_PROFILE_EXISTS_MESSAGE);
+  assert.equal(finalizedCard.declined, false);
 });
 
 test('finalizeCardUsage only consumes a card when a charge was submitted', () => {
